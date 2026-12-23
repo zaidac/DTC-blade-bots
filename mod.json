@@ -1,0 +1,88 @@
+{
+  "id": "BladeBots",
+  "name": "Blade Bots",
+  "version": "1.2.0",
+  "author": "zaidac",
+  "description": "Service bots install spare blades from their own bot hub into empty mainframe bays (including missing bay slots on new mainframes), using the game's own blade swap job. Per-hub controls appear in the Bot Hub window.",
+  "descriptions": {
+    "es": "Los bots de servicio instalan blades repuestos de su propio bot hub en bahías vacías de mainframe (incluidas las bahías implícitas de mainframes nuevos), usando el mismo trabajo de cambio de blade del juego. Los controles por hub aparecen en la ventana del Bot Hub."
+  },
+  "min_modkit": "0.8.8",
+  "multiplayer": "host_only",
+  "settings": [
+    {
+      "key": "enabled",
+      "type": "bool",
+      "default": true,
+      "label": { "en": "Fill empty mainframe bays", "es": "Rellenar bahías vacías de mainframe" },
+      "help": {
+        "en": "On: service bots install spare blades from their hub into empty mainframe bays. Off: the mod does nothing.",
+        "es": "Activado: los bots de servicio instalan blades repuestos de su hub en bahías vacías de mainframe. Desactivado: el mod no hace nada."
+      }
+    },
+    {
+      "key": "default_role",
+      "type": "choice",
+      "default": "compute",
+      "label": { "en": "Default blade role (empty mainframe)", "es": "Rol de blade por defecto (mainframe vacío)" },
+      "options": [
+        { "value": "compute", "label": { "en": "Compute", "es": "Cómputo" } },
+        { "value": "inference", "label": "Inference" },
+        { "value": "mining", "label": "Mining" },
+        { "value": "storage", "label": "Storage" }
+      ],
+      "help": {
+        "en": "Role looked for when the mainframe has no blades at all.",
+        "es": "Rol que se busca cuando el mainframe no tiene ningún blade."
+      }
+    },
+    {
+      "key": "default_size",
+      "type": "choice",
+      "default": "S",
+      "label": { "en": "Default blade size (empty mainframe)", "es": "Tamaño de blade por defecto (mainframe vacío)" },
+      "options": [
+        { "value": "S", "label": "S" },
+        { "value": "L", "label": "L" }
+      ],
+      "help": {
+        "en": "Size preferred when the mainframe has no blades at all. All mainframe bays accept both sizes.",
+        "es": "Tamaño preferido cuando el mainframe no tiene ningún blade. Todas las bahías de mainframe aceptan ambos tamaños."
+      }
+    },
+    {
+      "key": "interval",
+      "type": "number",
+      "default": 5,
+      "min": 1,
+      "max": 300,
+      "step": 1,
+      "unit": "s",
+      "label": { "en": "Scan interval", "es": "Intervalo de escaneo" },
+      "help": {
+        "en": "How often the mod looks for empty mainframe bays, in seconds.",
+        "es": "Cada cuántos segundos el mod busca bahías vacías de mainframe."
+      }
+    },
+    {
+      "key": "notify",
+      "type": "bool",
+      "default": true,
+      "label": { "en": "Show notifications", "es": "Mostrar notificaciones" },
+      "help": {
+        "en": "Show a game notification when a blade is installed and when no spare blade is available.",
+        "es": "Muestra una notificación del juego cuando se instala un blade y cuando no hay repuesto disponible."
+      }
+    },
+    {
+      "key": "debug",
+      "type": "bool",
+      "default": false,
+      "label": { "en": "Detailed log", "es": "Registro detallado" },
+      "help": {
+        "en": "Write the selection details to UE4SS.log.",
+        "es": "Escribe los detalles de la selección en UE4SS.log."
+      }
+    }
+  ]
+}

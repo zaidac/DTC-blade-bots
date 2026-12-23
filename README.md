@@ -1,0 +1,132 @@
+# Blade Bots
+
+Mod de DataCenter Tycoon (DCT ModKit) que hace que los bots de servicio instalen **blades repuestos que ya están guardados en su propio bot hub** dentro de las **bahías vacías de los mainframes** asignados a ese hub.
+
+No fabrica, encarga ni crea blades: usa el mismo trabajo de cambio de blade (`EDCTRepairJob::BladeSwap`) que el juego ya usa cuando un blade falla, y deja que el bot del hub haga el viaje y la instalación.
+
+## Requisitos
+
+- DataCenter Tycoon con **DCT ModKit 0.8.8** (probado con 0.8.8).
+- Partida en single-player o como **host** de co-op. En co-op solo actúa el host.
+- La carpeta del mod debe estar en `DCTMods/BladeBots/` dentro de la instalación del juego.
+
+## Instalación
+
+Copiar esta carpeta completa dentro de `DataCenter Tycoon/DCTMods/`:
+
+```
+DCTMods/
+  BladeBots/
+    mod.json
+    main.lua
+    bladebots_ui.lua
+    config.json
+    README.md
+```
+
+El ModKit carga los mods Lua al iniciar el juego. No hace falta añadirlo a `load_order.txt`; si se quiere forzar un orden, se puede añadir `BladeBots` a ese archivo.
+
+## Qué hace
+
+Cada `interval` segundos (solo el host):
+
+1. Recorre cada `DCTBotHub` de la partida y mira únicamente los actores de su lista `Targets`.
+2. Se queda solo con los que son mainframes con almacenamiento de bahías (`BladeRepair.Stock.Bays`).
+3. Si algún mainframe de ese hub tiene un **cambio de blade por fallo pendiente** (job activo o bahía marcada como fallida), ese hub espera: los reemplazos por fallo tienen prioridad.
+4. Busca la primera bahía vacía de un mainframe del hub.
+5. Lee el inventario actual del hub (`hub.Magazine`) y el registro de blades (`DCTBladeRegistryComponent`) en ese momento; no da por hecho cantidades ni blueprints fijos.
+6. Elige un blade repuesto según la política de abajo.
+7. Pide al juego su propio trabajo de `BladeSwap` en esa bahía, haciendo que el `SwapReference` del mainframe apunte al repuesto elegido. El bot del hub despega, coge el blade del `Magazine` del hub y lo instala.
+8. Espera a que termine el trabajo y libera el hub para el siguiente. Hay como máximo **un trabajo nuevo por hub a la vez**.
+
+No toca otros mainframes del mundo que no estén en `Targets`, no usa blades de otro hub y no añade nada al `Magazine`.
+
+## Política de selección (B + fallback A)
+
+- **Mainframe con blades (B):** se agrupan los blades instalados por `(Blueprint, Role)` y gana el grupo mayoritario. El tamaño mayoritario del grupo se usa como preferencia de orden, pero **todas las bahías aceptan S y L** (comprobado en partida instalando un `BladeS` en un mainframe de tipo L).
+- **Mainframe completamente vacío (A):** se usa el rol y tamaño configurados (`default_role`, `default_size`; por defecto `compute` y `S`).
+- **Orden de preferencia del repuesto en el hub:**
+  1. mismo blueprint + mismo rol + mismo tamaño
+  2. mismo blueprint + mismo rol
+  3. mismo rol + mismo tamaño
+  4. mismo rol
+  5. rol y tamaño por defecto (fallback A)
+  6. rol por defecto
+  7. tamaño por defecto
+  8. cualquier blade compatible del hub
+- Los empates entre grupos mayoritarios prefieren el rol/tamaño por defecto y luego el nombre de blueprint en orden alfabético.
+- Se ignoran entradas que no sean `BladeS`/`BladeL`, sin `Instance` válida, con `Count <= 0`, sin entrada en el registro o marcadas con `FailedSlot >= 0`.
+
+## Configuración
+
+Archivo `config.json` (los mismos valores están descritos en `mod.json` para el launcher del ModKit):
+
+```json
+{
+  "enabled": true,
+  "default_role": "compute",
+  "default_size": "S",
+  "interval": 5,
+  "notify": true,
+  "debug": false
+}
+```
+
+| Clave | Valores | Por defecto | Descripción |
+|---|---|---|---|
+| `enabled` | `true` / `false` | `true` | Activa o desactiva el mod. |
+| `default_role` | `compute`, `inference`, `mining`, `storage` | `compute` | Rol preferido para mainframes sin ningún blade. |
+| `default_size` | `S`, `L` | `S` | Tamaño preferido para mainframes sin ningún blade. |
+| `interval` | segundos, 1–300 | `5` | Cada cuántos segundos se buscan bahías vacías. |
+| `notify` | `true` / `false` | `true` | Muestra notificaciones del juego al instalar o si no hay repuesto. |
+| `debug` | `true` / `false` | `false` | Escribe detalles de selección en `UE4SS.log`. |
+
+Los valores inválidos se normalizan a los valores por defecto (`role` y `size`) y `interval` se limita a 1–300. `Ctrl+F7` / `data_reloaded` recarga `config.json` en caliente.
+
+## Interfaz en el Bot Hub (por hub)
+
+Al abrir la ventana de un **Bot Hub** en la pestaña **Tasks** aparece una sección **BLADE BOTS** (solo en el host). Los ajustes son por hub y se guardan en los datos del save del ModKit (`DCTMods/_saves/BladeBots/<slot>.json`):
+
+- **BladeBots: ON / OFF** — activa o desactiva solo las instalaciones de bahías vacías de ese hub. No afecta a los reemplazos por fallo del juego.
+- **Policy** — `Majority + default` (mayoría blueprint/rol, con fallback a los defaults) o `Default only` (siempre usa rol y tamaño por defecto del hub).
+- **Default role** — `compute` → `inference` → `mining` → `storage`.
+- **Default size** — `S` / `L`.
+- **Use global defaults** — borra los overrides del hub y vuelve a `config.json`.
+- Línea de estado: número de blades repuesto en el `Magazine`, bahías vacías detectadas en sus `Targets` y estado de la tarea del juego.
+- Además se muestra un aviso si el mod está desactivado globalmente o si la tarea **Blade swaps** del propio Bot Hub está apagada en la pestaña **Tasks**.
+
+El mod también respeta el bit de la tarea **Blade swaps** (`hub.Tasks`, bit 64) del panel del Bot Hub: si esa tarea está desactivada en el juego, BladeBots no encola instalaciones en ese hub.
+
+## Cómo funciona por dentro (hallazgos de la Fase 0)
+
+- Las bahías de un mainframe están en `mainframe.BladeRepair.Stock.Bays` (array de `DCTItemStack`: `Item`, `State`, `Count`, `Instance`). No están en `DCTMainframe.Slots`.
+- Un cambio de blade pendiente es `mainframe.BladeRepair.State.Job = 14` (`BladeSwap`), con `State.Slot` (índice 0-based), `State.BayItem` (`BladeS`/`BladeL`) y `SwapReference` (copia `DCTBlade` del blade retirado/referencia).
+- El juego elige el repuesto del `hub.Magazine` comparando su entrada del registro (`Size`, `Role`, `Blueprint`, `Parts`...) con `SwapReference`. No usa `State.BayItem` para elegir el tamaño.
+- El `SwapReference` se rellena a partir del cambio que el componente de reparación ve en la bahía en su siguiente actualización periódica (medido: hasta ~0,5 s). Por eso el mod pone el descriptor del repuesto elegido en la bahía vacía durante ~1 s (y además comprueba que el reloj del mundo haya avanzado), y después limpia la bahía y pone `State.Job = 14` en la misma operación. Así el juego registra exactamente ese repuesto como `SwapReference` y su propio bot lo recoge e instala.
+- Si durante ese ~1 s aparece un fallo real, el repuesto ya no está en el hub o la bahía cambia, el mod cancela el staging y deja la bahía como estaba.
+
+## Límites y notas de seguridad
+
+- **Solo host:** en co-op los invitados no ejecutan ninguna acción.
+- **Solo `Targets`:** no se toca ningún mainframe que no esté listado en el `Targets` de un hub.
+- **Solo inventario del hub:** no se fabrican ni encargan blades; si no hay ninguno en `Magazine`, se avisa una vez y no se hace nada.
+- **Un trabajo por hub:** evita quedarse sin repuestos reservados y deja prioridad a los fallos reales.
+- **Bahías implícitas / mainframes nuevos:** cada mainframe tiene 8 bahías, pero el juego puede guardar `BladeRepair.Stock.Bays` con menos de 8 entradas si aún no se han usado. El mod cuenta las entradas que faltan como bahías vacías y, justo antes de instalar, añade las entradas vacías necesarias hasta 8 copiando una `DCTItemStack` limpia de otra bahía o del `Magazine` de un hub. Así también rellena mainframes nuevos con `Bays=[]` o parciales. La sección del Bot Hub muestra `Empty bays` contando esas bahías implícitas.
+- **Sin tocar otros mods:** no modifica ajustes globales como `BladeMeanMinutes` ni `MinSecondsBetweenBladeFailures`.
+- Tras cambiar de partida o mundo se limpia todo el estado en memoria; los ajustes por hub se guardan en los datos del save del ModKit, no en la partida directamente.
+
+## Pruebas
+
+El mod registra pruebas dentro del juego para la lógica pura (normalización de configuración, mayoría blueprint/rol, default de mainframe vacío, fallback A, desempates, ajustes por hub y bit de la tarea Blade swaps). Se ejecutan con la herramienta MCP `run_tests` del ModKit (`DCT.test`).
+
+Además se validó en la partida de prueba:
+
+- El juego acepta `BladeS` en un mainframe de bahías L y viceversa.
+- El trabajo `BladeSwap` iniciado por el mod hace que un bot del hub correcto retire el blade del `Magazine`, lo lleve e instale en la bahía vacía.
+- La selección por mayoría de blueprint/rol elige el repuesto correcto y el fallback por rol/tamaño instala un blade de otro tamaño cuando no hay del tipo mayoritario.
+- Un fallo real (`BladeRepair.State.Job = 14` con bahía en `State = 1`) se resuelve por el juego y el mod no interfiere.
+- En mainframes nuevos con `Stock.Bays` vacío o parcial, el mod añade la entrada de bahía que falta y el bot del hub instala el blade en ella.
+
+## Registro
+
+Con `debug: true`, `UE4SS.log` muestra líneas con prefijo `[BladeBots]`: perfil detectado del mainframe, repuesto elegido, ranking y motivo de cancelación si lo hay.

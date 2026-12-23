@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "default_role": "compute",
+  "default_size": "S",
+  "interval": 5,
+  "notify": true,
+  "debug": false
+}
