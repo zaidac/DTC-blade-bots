@@ -73,6 +73,15 @@ local GROUP_MODE_KEY = {
   auto = "group_mode_auto", fixed = "group_mode_fixed", roles = "group_mode_roles",
   sizes = "group_mode_sizes", both = "group_mode_both",
 }
+local GROUP_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+local function group_letter(group_id)
+  local n = tonumber(group_id)
+  if n and n >= 0 then
+    local i = n + 1
+    if i >= 1 and i <= #GROUP_LETTERS then return GROUP_LETTERS:sub(i, i) end
+  end
+  return tostring(group_id)
+end
 
 function M.create(api)
   local DCT = api.DCT
@@ -429,7 +438,7 @@ function M.create(api)
       local gi = api.group_info(h) or {}
       if #gi > 1 then
         ui.group_idx = (ui.group_idx % #gi) + 1
-        log_action(h, "selected group " .. tostring(group_id_for(h)))
+        log_action(h, "selected group " .. group_letter(group_id_for(h)))
       end
     end)
     local group_policy = make_btn(L("group_mode_auto"), function(h)
@@ -442,7 +451,7 @@ function M.create(api)
       end
       local next_mode = GROUP_MODES[(idx % #GROUP_MODES) + 1]
       api.set_group(gid, "mode", next_mode)
-      log_action(h, "group " .. tostring(gid) .. " policy -> " .. next_mode)
+      log_action(h, "group " .. group_letter(gid) .. " policy -> " .. next_mode)
     end)
     local group_role = make_btn(string.format(L("role"), "compute"), function(h)
       local gid = group_id_for(h)
@@ -455,7 +464,7 @@ function M.create(api)
       end
       local next_role = ROLE_ORDER[(idx % #ROLE_ORDER) + 1]
       api.set_group(gid, "default_role", next_role)
-      log_action(h, "group " .. tostring(gid) .. " default role -> " .. next_role)
+      log_action(h, "group " .. group_letter(gid) .. " default role -> " .. next_role)
     end)
     local group_size = make_btn(string.format(L("size"), "S"), function(h)
       local gid = group_id_for(h)
@@ -463,13 +472,13 @@ function M.create(api)
       local g = api.get_group(gid, h)
       if g.mode == "auto" then return end
       api.set_group(gid, "default_size", g.default_size == "S" and "L" or "S")
-      log_action(h, "group " .. tostring(gid) .. " default size -> " .. (g.default_size == "S" and "L" or "S"))
+      log_action(h, "group " .. group_letter(gid) .. " default size -> " .. (g.default_size == "S" and "L" or "S"))
     end)
     local group_reset = make_btn(L("group_reset"), function(h)
       local gid = group_id_for(h)
       if not gid then return end
       api.reset_group(gid)
-      log_action(h, "group " .. tostring(gid) .. " reset")
+      log_action(h, "group " .. group_letter(gid) .. " reset")
     end)
 
     gc_add(make_row({ group_select }), space_xs)
@@ -598,7 +607,7 @@ function M.create(api)
       pcall(function() W.group_col:SetVisibility(0) end)
       set_text(W.group_header, W.cache, "group_header", L("group_title"))
       refresh_button(W, W.group_select,
-        string.format(L("group_selector"), tostring(gid), tonumber(item.count) or 0), #groups > 1, style)
+        string.format(L("group_selector"), group_letter(gid), tonumber(item.count) or 0), #groups > 1, style)
       refresh_button(W, W.group_policy, L(GROUP_MODE_KEY[g.mode] or "group_mode_auto"), true, style)
       local auto = g.mode == "auto"
       local inherited = L("inherited")

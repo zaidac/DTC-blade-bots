@@ -59,7 +59,7 @@ Además, si hay un **trabajo de reparación pendiente** en un mainframe del hub 
 
 ### Políticas por grupo de racks (`RackGroup`)
 
-Cada mainframe tiene un `RackGroup` (0–7). La política del grupo tiene prioridad sobre la política normal del hub para los mainframes de ese grupo:
+Cada mainframe tiene un `RackGroup` (0–7), que el juego muestra como letras `A–H` (el valor interno 0 es `A`, 1 es `B`, etc.). Los ajustes de grupo se guardan en el save con la letra (`group_A`, `group_B`, ...); si existe una clave antigua numérica (`group_1`, ...) se migra automáticamente al siguiente cambio. La política del grupo tiene prioridad sobre la política normal del hub para los mainframes de ese grupo:
 
 - `Auto` — usa la política normal del hub (mayoría/default).
 - `Fixed role/size` — todos los mainframes del grupo buscan el mismo rol y tamaño configurados en el grupo.
@@ -106,8 +106,8 @@ Al abrir la ventana de un **Bot Hub** en la pestaña **Tasks** aparece una secci
 - **Default role** — `compute` → `inference` → `mining` → `storage`.
 - **Default size** — `S` / `L`.
 - **Use global defaults** — borra los overrides del hub y vuelve a `config.json`.
-- **GROUP POLICIES (este hub)** — sección para configurar políticas por `RackGroup` de los mainframes del hub:
-  - **Group** — selector que recorre los grupos de racks presentes en el hub, mostrando cuántos mainframes tiene el grupo en total.
+- **GROUP POLICIES (este hub)** — sección para configurar políticas por `RackGroup` de los mainframes del hub (el juego identifica los grupos por letra: `0 = A`, `1 = B`, ..., `7 = H`):
+  - **Group** — selector que recorre los grupos de racks presentes en el hub, mostrando la letra del grupo y cuántos mainframes tiene en total (`Group B (10 racks)`).
   - **Group policy** — `Auto (hub)`, `Fixed role/size`, `Varied roles`, `Varied sizes` o `Varied role + size`.
   - **Default role / Default size** — rol y tamaño base del grupo (activos cuando la política del grupo no es `Auto`).
   - **Reset group** — borra los overrides del grupo.

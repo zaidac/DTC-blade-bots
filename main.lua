@@ -18,7 +18,7 @@
 -- Only the host acts, only on mainframes listed in a hub's Targets, and only with blades already in that
 -- hub's Magazine. A pending real blade-failure job in the hub always goes first.
 
-local VERSION = "1.5.0"
+local VERSION = "1.5.1"
 
 local UI = require("bladebots_ui")
 
@@ -41,6 +41,7 @@ local SIZE_NAMES = { [0] = "S", [1] = "L" }
 local ITEM_NAMES = { [0] = "BladeS", [1] = "BladeL" }
 local GROUP_MODES = { "auto", "fixed", "roles", "sizes", "both" }
 local GROUP_MODE_SET = { auto = true, fixed = true, roles = true, sizes = true, both = true }
+local GROUP_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 local JOB_BLADE_SWAP = 14
 local BLADE_BAY_COUNT = 8 -- every mainframe has 8 blade bays; missing trailing entries are implied empty bays
@@ -257,7 +258,21 @@ end
 
 -- Per-group (RackGroup) policies ----------------------------------------------------------------
 
+-- The game shows RackGroup values as letters (0 = A, 1 = B, ...).
+local function group_letter(group_id)
+  local n = tonumber(group_id)
+  if n and n >= 0 then
+    local i = n + 1
+    if i >= 1 and i <= #GROUP_LETTERS then return GROUP_LETTERS:sub(i, i) end
+  end
+  return tostring(group_id)
+end
+
 local function group_key(group_id)
+  return "group_" .. group_letter(group_id)
+end
+
+local function legacy_group_key(group_id)
   return "group_" .. tostring(group_id)
 end
 
@@ -269,11 +284,18 @@ local function group_override(group_id, create)
     data.groups = {}
   end
   local key = group_key(group_id)
+  local legacy = legacy_group_key(group_id)
   local entry = data.groups[key]
+  if type(entry) ~= "table" and legacy ~= key and type(data.groups[legacy]) == "table" then
+    entry = data.groups[legacy]
+  end
   if type(entry) ~= "table" then
     if not create then return nil end
     entry = {}
+  end
+  if create and data.groups[key] ~= entry then
     data.groups[key] = entry
+    if legacy ~= key then data.groups[legacy] = nil end
   end
   return entry
 end
@@ -309,15 +331,20 @@ local function set_group_field(group_id, field, value)
   local entry = group_override(group_id, true)
   if not entry then return false end
   entry[field] = value
-  debug_log("group %s setting %s=%s", tostring(group_id), tostring(field), tostring(value))
+  local data = save_store()
+  if data and type(data.groups) == "table" then data.groups[legacy_group_key(group_id)] = nil end
+  debug_log("group %s setting %s=%s", group_letter(group_id), tostring(field), tostring(value))
   return true
 end
 
 local function reset_group(group_id)
   local data = save_store()
   if not data then return end
-  if type(data.groups) == "table" then data.groups[group_key(group_id)] = nil end
-  debug_log("group %s settings reset", tostring(group_id))
+  if type(data.groups) == "table" then
+    data.groups[group_key(group_id)] = nil
+    data.groups[legacy_group_key(group_id)] = nil
+  end
+  debug_log("group %s settings reset", group_letter(group_id))
 end
 
 local function task_bit_on(tasks)
@@ -1426,7 +1453,7 @@ local function process_hub(hub, haddr, registry_map, waddr)
           if #pool == 0 then
             local size_name = SIZE_NAMES[target.size] or tostring(target.size)
             local role_name = ROLE_NAMES[target.role] or tostring(target.role)
-            local scope_txt = group_target and ("group " .. tostring(gid)) or "hub default"
+            local scope_txt = group_target and ("group " .. group_letter(gid)) or "hub default"
             local key = string.format("%s:%d:strict:%s:%s", maddr, bay_idx, role_name, size_name)
             if not runtime.warned[key] then
               runtime.warned[key] = true
@@ -1445,7 +1472,7 @@ local function process_hub(hub, haddr, registry_map, waddr)
               local profile_desc = profile and describe_blade(SIZE_NAMES[profile.size], ROLE_NAMES[profile.role], profile.blueprint) or "empty"
               if hs.policy == "default" then profile_desc = "default only" end
               if group_target then
-                profile_desc = string.format("group %s/%s -> %s %s", tostring(gid), tostring(gcfg and gcfg.mode),
+                profile_desc = string.format("group %s/%s -> %s %s", group_letter(gid), tostring(gcfg and gcfg.mode),
                   tostring(ROLE_NAMES[target.role]), tostring(SIZE_NAMES[target.size]))
               end
               debug_log("%s bay %d: profile=%s chosen=%s (#%d) rank=%d candidates=%d strict=%s",
@@ -1760,4 +1787,8 @@ DCT.test("BladeBots: per-group policies and variety cycles", function(check)
   local none = strict_candidates({ { id = 1, role = 0, size = 0 }, { id = 2, role = 0, size = 1 } }, target, true)
   check.equal(#none, 0, "strict policy refuses other roles/sizes")
   check.equal(#strict_candidates(cands, target, false), 4, "non-strict policy keeps all candidates")
+  check.equal(group_letter(0), "A", "RackGroup 0 is group A")
+  check.equal(group_letter(1), "B", "RackGroup 1 is group B")
+  check.equal(group_letter(6), "G", "RackGroup 6 is group G")
+  check.equal(group_key(2), "group_C", "saved group key uses the game group letter")
 end)
