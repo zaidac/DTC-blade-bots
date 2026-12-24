@@ -18,7 +18,7 @@
 -- Only the host acts, only on mainframes listed in a hub's Targets, and only with blades already in that
 -- hub's Magazine. A pending real blade-failure job in the hub always goes first.
 
-local VERSION = "1.5.1"
+local VERSION = "1.5.2"
 
 local UI = require("bladebots_ui")
 
@@ -41,7 +41,8 @@ local SIZE_NAMES = { [0] = "S", [1] = "L" }
 local ITEM_NAMES = { [0] = "BladeS", [1] = "BladeL" }
 local GROUP_MODES = { "auto", "fixed", "roles", "sizes", "both" }
 local GROUP_MODE_SET = { auto = true, fixed = true, roles = true, sizes = true, both = true }
-local GROUP_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+local GROUP_LETTERS = "ABCDEF" -- the game has groups A-F; RackGroup >= 6 is unassigned
+local UNASSIGNED_GROUP = 6
 
 local JOB_BLADE_SWAP = 14
 local BLADE_BAY_COUNT = 8 -- every mainframe has 8 blade bays; missing trailing entries are implied empty bays
@@ -258,22 +259,43 @@ end
 
 -- Per-group (RackGroup) policies ----------------------------------------------------------------
 
--- The game shows RackGroup values as letters (0 = A, 1 = B, ...).
+-- The game has groups A-F (RackGroup 0..5); RackGroup 6 or other values mean "Unassigned".
 local function group_letter(group_id)
   local n = tonumber(group_id)
-  if n and n >= 0 then
-    local i = n + 1
-    if i >= 1 and i <= #GROUP_LETTERS then return GROUP_LETTERS:sub(i, i) end
+  if n and n >= 0 and n < #GROUP_LETTERS then
+    return GROUP_LETTERS:sub(n + 1, n + 1)
   end
-  return tostring(group_id)
+  return nil
+end
+
+local function group_label(group_id)
+  return group_letter(group_id) or "unassigned"
+end
+
+local function group_log_label(group_id)
+  local letter = group_letter(group_id)
+  return letter and ("group " .. letter) or "unassigned"
+end
+
+local function rack_group_id(mf)
+  local ok, g = pcall(function() return tonumber(mf.RackGroup) end)
+  if ok and g and g >= 0 and g < #GROUP_LETTERS then return g end
+  return UNASSIGNED_GROUP
 end
 
 local function group_key(group_id)
-  return "group_" .. group_letter(group_id)
+  if group_letter(group_id) then return "group_" .. group_letter(group_id) end
+  return "group_unassigned"
 end
 
-local function legacy_group_key(group_id)
-  return "group_" .. tostring(group_id)
+local function legacy_group_keys(group_id)
+  local keys = {}
+  local n = tonumber(group_id)
+  if n then
+    keys[#keys + 1] = "group_" .. tostring(n)
+    if n >= 0 and n <= 25 then keys[#keys + 1] = "group_" .. string.char(65 + n) end
+  end
+  return keys
 end
 
 local function group_override(group_id, create)
@@ -284,10 +306,12 @@ local function group_override(group_id, create)
     data.groups = {}
   end
   local key = group_key(group_id)
-  local legacy = legacy_group_key(group_id)
+  local legacy_keys = legacy_group_keys(group_id)
   local entry = data.groups[key]
-  if type(entry) ~= "table" and legacy ~= key and type(data.groups[legacy]) == "table" then
-    entry = data.groups[legacy]
+  if type(entry) ~= "table" then
+    for _, lk in ipairs(legacy_keys) do
+      if lk ~= key and type(data.groups[lk]) == "table" then entry = data.groups[lk]; break end
+    end
   end
   if type(entry) ~= "table" then
     if not create then return nil end
@@ -295,7 +319,9 @@ local function group_override(group_id, create)
   end
   if create and data.groups[key] ~= entry then
     data.groups[key] = entry
-    if legacy ~= key then data.groups[legacy] = nil end
+    for _, lk in ipairs(legacy_keys) do
+      if lk ~= key then data.groups[lk] = nil end
+    end
   end
   return entry
 end
@@ -332,8 +358,11 @@ local function set_group_field(group_id, field, value)
   if not entry then return false end
   entry[field] = value
   local data = save_store()
-  if data and type(data.groups) == "table" then data.groups[legacy_group_key(group_id)] = nil end
-  debug_log("group %s setting %s=%s", group_letter(group_id), tostring(field), tostring(value))
+  if data and type(data.groups) == "table" then
+    for _, lk in ipairs(legacy_group_keys(group_id)) do data.groups[lk] = nil end
+    data.groups[group_key(group_id)] = entry
+  end
+  debug_log("%s setting %s=%s", group_log_label(group_id), tostring(field), tostring(value))
   return true
 end
 
@@ -342,9 +371,9 @@ local function reset_group(group_id)
   if not data then return end
   if type(data.groups) == "table" then
     data.groups[group_key(group_id)] = nil
-    data.groups[legacy_group_key(group_id)] = nil
+    for _, lk in ipairs(legacy_group_keys(group_id)) do data.groups[lk] = nil end
   end
-  debug_log("group %s settings reset", group_letter(group_id))
+  debug_log("%s settings reset", group_log_label(group_id))
 end
 
 local function task_bit_on(tasks)
@@ -500,10 +529,7 @@ end
 local function group_racks(group_id)
   local list = {}
   for _, mf in ipairs(DCT.find_all("DCTMainframe") or {}) do
-    if DCT.valid(mf) then
-      local ok, g = pcall(function() return tonumber(mf.RackGroup) end)
-      if ok and g == group_id then list[#list + 1] = mf end
-    end
+    if DCT.valid(mf) and rack_group_id(mf) == group_id then list[#list + 1] = mf end
   end
   table.sort(list, function(a, b)
     local an, bn = rack_name(a), rack_name(b)
@@ -561,8 +587,7 @@ end
 -- Returns nil when the group uses the hub's normal policy (mode auto). Otherwise returns the
 -- explicit target blade type for this rack, the fallback defaults, the group id and the mode.
 local function group_target_for_rack(mf, hs)
-  local okg, gid = pcall(function() return tonumber(mf.RackGroup) end)
-  if not okg or gid == nil then return nil end
+  local gid = rack_group_id(mf)
   local g = group_effective(gid, hs)
   if g.mode == "auto" then return nil, nil, gid, g end
   local idx = 1
@@ -910,20 +935,20 @@ local function hub_group_info(hub)
   local counts, present, seen = {}, {}, {}
   for _, mf in ipairs(DCT.find_all("DCTMainframe") or {}) do
     if DCT.valid(mf) then
-      local ok, g = pcall(function() return tonumber(mf.RackGroup) end)
-      if ok and g then counts[g] = (counts[g] or 0) + 1 end
+      local g = rack_group_id(mf)
+      counts[g] = (counts[g] or 0) + 1
     end
   end
   for _, mf in ipairs(unique_hub_mainframes(hub)) do
-    local ok, g = pcall(function() return tonumber(mf.RackGroup) end)
-    if ok and g and not seen[g] then
+    local g = rack_group_id(mf)
+    if not seen[g] then
       seen[g] = true
       present[#present + 1] = g
     end
   end
   table.sort(present)
   local out = {}
-  for _, g in ipairs(present) do out[#out + 1] = { id = g, count = counts[g] or 0 } end
+  for _, g in ipairs(present) do out[#out + 1] = { id = g, count = counts[g] or 0, assigned = group_letter(g) ~= nil } end
   return out
 end
 
@@ -1453,7 +1478,7 @@ local function process_hub(hub, haddr, registry_map, waddr)
           if #pool == 0 then
             local size_name = SIZE_NAMES[target.size] or tostring(target.size)
             local role_name = ROLE_NAMES[target.role] or tostring(target.role)
-            local scope_txt = group_target and ("group " .. group_letter(gid)) or "hub default"
+            local scope_txt = group_target and group_log_label(gid) or "hub default"
             local key = string.format("%s:%d:strict:%s:%s", maddr, bay_idx, role_name, size_name)
             if not runtime.warned[key] then
               runtime.warned[key] = true
@@ -1472,7 +1497,7 @@ local function process_hub(hub, haddr, registry_map, waddr)
               local profile_desc = profile and describe_blade(SIZE_NAMES[profile.size], ROLE_NAMES[profile.role], profile.blueprint) or "empty"
               if hs.policy == "default" then profile_desc = "default only" end
               if group_target then
-                profile_desc = string.format("group %s/%s -> %s %s", group_letter(gid), tostring(gcfg and gcfg.mode),
+                profile_desc = string.format("%s/%s -> %s %s", group_log_label(gid), tostring(gcfg and gcfg.mode),
                   tostring(ROLE_NAMES[target.role]), tostring(SIZE_NAMES[target.size]))
               end
               debug_log("%s bay %d: profile=%s chosen=%s (#%d) rank=%d candidates=%d strict=%s",
@@ -1789,6 +1814,13 @@ DCT.test("BladeBots: per-group policies and variety cycles", function(check)
   check.equal(#strict_candidates(cands, target, false), 4, "non-strict policy keeps all candidates")
   check.equal(group_letter(0), "A", "RackGroup 0 is group A")
   check.equal(group_letter(1), "B", "RackGroup 1 is group B")
-  check.equal(group_letter(6), "G", "RackGroup 6 is group G")
+  check.equal(group_letter(5), "F", "RackGroup 5 is group F")
+  check.equal(group_letter(6), nil, "RackGroup 6 has no letter")
+  check.equal(group_label(6), "unassigned", "RackGroup 6 is unassigned")
   check.equal(group_key(2), "group_C", "saved group key uses the game group letter")
+  check.equal(group_key(6), "group_unassigned", "saved unassigned key")
+  check.equal(rack_group_id({ RackGroup = 3 }), 3, "assigned rack group kept")
+  check.equal(rack_group_id({ RackGroup = 5 }), 5, "group F kept")
+  check.equal(rack_group_id({ RackGroup = 6 }), 6, "group 6 normalized to unassigned")
+  check.equal(rack_group_id({ RackGroup = 255 }), 6, "other values normalized to unassigned")
 end)

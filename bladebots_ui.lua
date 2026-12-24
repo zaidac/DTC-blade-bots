@@ -29,6 +29,7 @@ local STR = {
     status = "Hub %s  |  Spare blades: %d hub + %d shelves  |  Empty bays: %d  |  Game task: %s",
     group_title = "GROUP POLICIES (this hub)",
     group_selector = "Group %s (%d racks)",
+    group_selector_unassigned = "Unassigned (%d racks)",
     group_mode_auto = "Group policy: Auto (hub)",
     group_mode_fixed = "Group policy: Fixed role/size",
     group_mode_roles = "Group policy: Varied roles",
@@ -53,6 +54,7 @@ local STR = {
     status = "Hub %s  |  Blades repuesto: %d hub + %d estanterías  |  Bahías vacías: %d  |  Tarea del juego: %s",
     group_title = "POLÍTICAS POR GRUPO (este hub)",
     group_selector = "Grupo %s (%d racks)",
+    group_selector_unassigned = "Sin asignar (%d racks)",
     group_mode_auto = "Política grupo: Auto (hub)",
     group_mode_fixed = "Política grupo: Rol/tamaño fijo",
     group_mode_roles = "Política grupo: Roles variados",
@@ -73,14 +75,15 @@ local GROUP_MODE_KEY = {
   auto = "group_mode_auto", fixed = "group_mode_fixed", roles = "group_mode_roles",
   sizes = "group_mode_sizes", both = "group_mode_both",
 }
-local GROUP_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+local GROUP_LETTERS = "ABCDEF"
 local function group_letter(group_id)
   local n = tonumber(group_id)
-  if n and n >= 0 then
-    local i = n + 1
-    if i >= 1 and i <= #GROUP_LETTERS then return GROUP_LETTERS:sub(i, i) end
-  end
-  return tostring(group_id)
+  if n and n >= 0 and n < #GROUP_LETTERS then return GROUP_LETTERS:sub(n + 1, n + 1) end
+  return nil
+end
+local function group_scope_label(group_id)
+  local letter = group_letter(group_id)
+  return letter and ("group " .. letter) or "unassigned"
 end
 
 function M.create(api)
@@ -438,7 +441,7 @@ function M.create(api)
       local gi = api.group_info(h) or {}
       if #gi > 1 then
         ui.group_idx = (ui.group_idx % #gi) + 1
-        log_action(h, "selected group " .. group_letter(group_id_for(h)))
+        log_action(h, "selected " .. group_scope_label(group_id_for(h)))
       end
     end)
     local group_policy = make_btn(L("group_mode_auto"), function(h)
@@ -451,7 +454,7 @@ function M.create(api)
       end
       local next_mode = GROUP_MODES[(idx % #GROUP_MODES) + 1]
       api.set_group(gid, "mode", next_mode)
-      log_action(h, "group " .. group_letter(gid) .. " policy -> " .. next_mode)
+      log_action(h, group_scope_label(gid) .. " policy -> " .. next_mode)
     end)
     local group_role = make_btn(string.format(L("role"), "compute"), function(h)
       local gid = group_id_for(h)
@@ -464,7 +467,7 @@ function M.create(api)
       end
       local next_role = ROLE_ORDER[(idx % #ROLE_ORDER) + 1]
       api.set_group(gid, "default_role", next_role)
-      log_action(h, "group " .. group_letter(gid) .. " default role -> " .. next_role)
+      log_action(h, group_scope_label(gid) .. " default role -> " .. next_role)
     end)
     local group_size = make_btn(string.format(L("size"), "S"), function(h)
       local gid = group_id_for(h)
@@ -472,13 +475,13 @@ function M.create(api)
       local g = api.get_group(gid, h)
       if g.mode == "auto" then return end
       api.set_group(gid, "default_size", g.default_size == "S" and "L" or "S")
-      log_action(h, "group " .. group_letter(gid) .. " default size -> " .. (g.default_size == "S" and "L" or "S"))
+      log_action(h, group_scope_label(gid) .. " default size -> " .. (g.default_size == "S" and "L" or "S"))
     end)
     local group_reset = make_btn(L("group_reset"), function(h)
       local gid = group_id_for(h)
       if not gid then return end
       api.reset_group(gid)
-      log_action(h, "group " .. group_letter(gid) .. " reset")
+      log_action(h, group_scope_label(gid) .. " reset")
     end)
 
     gc_add(make_row({ group_select }), space_xs)
@@ -606,8 +609,14 @@ function M.create(api)
       local g = api.get_group(gid, hub)
       pcall(function() W.group_col:SetVisibility(0) end)
       set_text(W.group_header, W.cache, "group_header", L("group_title"))
-      refresh_button(W, W.group_select,
-        string.format(L("group_selector"), group_letter(gid), tonumber(item.count) or 0), #groups > 1, style)
+      local gletter = group_letter(gid)
+      local gsel
+      if gletter then
+        gsel = string.format(L("group_selector"), gletter, tonumber(item.count) or 0)
+      else
+        gsel = string.format(L("group_selector_unassigned"), tonumber(item.count) or 0)
+      end
+      refresh_button(W, W.group_select, gsel, #groups > 1, style)
       refresh_button(W, W.group_policy, L(GROUP_MODE_KEY[g.mode] or "group_mode_auto"), true, style)
       local auto = g.mode == "auto"
       local inherited = L("inherited")
