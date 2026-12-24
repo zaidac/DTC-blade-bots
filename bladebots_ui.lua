@@ -26,7 +26,16 @@ local STR = {
     role = "Default role: %s",
     size = "Default size: %s",
     reset = "Use global defaults",
-    status = "Hub %s  |  Spare blades: %d  |  Empty bays: %d  |  Game task: %s",
+    status = "Hub %s  |  Spare blades: %d hub + %d shelves  |  Empty bays: %d  |  Game task: %s",
+    group_title = "GROUP POLICIES (this hub)",
+    group_selector = "Group %s (%d racks)",
+    group_mode_auto = "Group policy: Auto (hub)",
+    group_mode_fixed = "Group policy: Fixed role/size",
+    group_mode_roles = "Group policy: Varied roles",
+    group_mode_sizes = "Group policy: Varied sizes",
+    group_mode_both = "Group policy: Varied role + size",
+    group_reset = "Reset group",
+    inherited = "(hub)",
     on = "on",
     off = "off",
     global_off = "Disabled globally in config.json",
@@ -41,7 +50,16 @@ local STR = {
     role = "Rol por defecto: %s",
     size = "Tamaño por defecto: %s",
     reset = "Usar valores globales",
-    status = "Hub %s  |  Blades repuesto: %d  |  Bahías vacías: %d  |  Tarea del juego: %s",
+    status = "Hub %s  |  Blades repuesto: %d hub + %d estanterías  |  Bahías vacías: %d  |  Tarea del juego: %s",
+    group_title = "POLÍTICAS POR GRUPO (este hub)",
+    group_selector = "Grupo %s (%d racks)",
+    group_mode_auto = "Política grupo: Auto (hub)",
+    group_mode_fixed = "Política grupo: Rol/tamaño fijo",
+    group_mode_roles = "Política grupo: Roles variados",
+    group_mode_sizes = "Política grupo: Tamaños variados",
+    group_mode_both = "Política grupo: Rol + tamaño variados",
+    group_reset = "Resetear grupo",
+    inherited = "(hub)",
     on = "activada",
     off = "apagada",
     global_off = "Desactivado globalmente en config.json",
@@ -50,6 +68,11 @@ local STR = {
 }
 
 local ROLE_ORDER = { "compute", "inference", "mining", "storage" }
+local GROUP_MODES = { "auto", "fixed", "roles", "sizes", "both" }
+local GROUP_MODE_KEY = {
+  auto = "group_mode_auto", fixed = "group_mode_fixed", roles = "group_mode_roles",
+  sizes = "group_mode_sizes", both = "group_mode_both",
+}
 
 function M.create(api)
   local DCT = api.DCT
@@ -63,6 +86,8 @@ function M.create(api)
     status = nil,
     status_key = nil,
     status_at = 0,
+    groups = nil,
+    group_idx = 1,
   }
 
   local bot_hub_class = nil
@@ -377,15 +402,94 @@ function M.create(api)
       log_action(h, "using global defaults")
     end)
 
+    local group_col = new_widget("VerticalBox", tree)
+    local group_header = DCT.ui.text(tree, L("group_title"), caption, style.Accent or style.Text, "SemiBold")
+
+    local function current_group(h)
+      local gi = api.group_info(h) or {}
+      if #gi == 0 then return nil end
+      local idx = ui.group_idx
+      if idx < 1 or idx > #gi then idx = 1 end
+      return gi[idx], idx, #gi
+    end
+
+    local function group_id_for(h)
+      local item = current_group(h)
+      return item and item.id or nil
+    end
+
+    local function gc_add(child, bottom)
+      local slot = group_col:AddChildToVerticalBox(child)
+      if bottom then slot:SetPadding(pad(0, 0, 0, bottom)) end
+      return slot
+    end
+    gc_add(group_header, space_xs)
+
+    local group_select = make_btn(L("group_selector"), function(h)
+      local gi = api.group_info(h) or {}
+      if #gi > 1 then
+        ui.group_idx = (ui.group_idx % #gi) + 1
+        log_action(h, "selected group " .. tostring(group_id_for(h)))
+      end
+    end)
+    local group_policy = make_btn(L("group_mode_auto"), function(h)
+      local gid = group_id_for(h)
+      if not gid then return end
+      local g = api.get_group(gid, h)
+      local idx = 1
+      for i, m in ipairs(GROUP_MODES) do
+        if m == g.mode then idx = i; break end
+      end
+      local next_mode = GROUP_MODES[(idx % #GROUP_MODES) + 1]
+      api.set_group(gid, "mode", next_mode)
+      log_action(h, "group " .. tostring(gid) .. " policy -> " .. next_mode)
+    end)
+    local group_role = make_btn(string.format(L("role"), "compute"), function(h)
+      local gid = group_id_for(h)
+      if not gid then return end
+      local g = api.get_group(gid, h)
+      if g.mode == "auto" then return end
+      local idx = 1
+      for i, r in ipairs(ROLE_ORDER) do
+        if r == g.default_role then idx = i; break end
+      end
+      local next_role = ROLE_ORDER[(idx % #ROLE_ORDER) + 1]
+      api.set_group(gid, "default_role", next_role)
+      log_action(h, "group " .. tostring(gid) .. " default role -> " .. next_role)
+    end)
+    local group_size = make_btn(string.format(L("size"), "S"), function(h)
+      local gid = group_id_for(h)
+      if not gid then return end
+      local g = api.get_group(gid, h)
+      if g.mode == "auto" then return end
+      api.set_group(gid, "default_size", g.default_size == "S" and "L" or "S")
+      log_action(h, "group " .. tostring(gid) .. " default size -> " .. (g.default_size == "S" and "L" or "S"))
+    end)
+    local group_reset = make_btn(L("group_reset"), function(h)
+      local gid = group_id_for(h)
+      if not gid then return end
+      api.reset_group(gid)
+      log_action(h, "group " .. tostring(gid) .. " reset")
+    end)
+
+    gc_add(make_row({ group_select }), space_xs)
+    gc_add(make_row({ group_policy, group_role }), space_xs)
+    gc_add(make_row({ group_size, group_reset }), 0)
+    group_col:SetVisibility(1)
+
     add_v(make_row({ toggle, policy }), space_xs)
     add_v(make_row({ role, size }), space_xs)
-    add_v(make_row({ reset }), 0)
+    add_v(make_row({ reset }), space_xs)
+    add_v(group_col, 0)
 
     root:SetContent(col)
 
     local W = {
       root = root, title = title, status = status, warn = warn,
       toggle = toggle, policy = policy, role = role, size = size, reset = reset,
+      group_col = group_col, group_header = group_header,
+      group_select = group_select, group_policy = group_policy, group_role = group_role,
+      group_size = group_size, group_reset = group_reset,
       buttons = buttons, cache = {}, style = style,
     }
     insert_first(holder, root)
@@ -448,15 +552,17 @@ function M.create(api)
     local haddr = hub:GetAddress()
     if ui.status_key ~= haddr or now ~= ui.status_at or not ui.status then
       ui.status = api.hub_status(hub) or {}
+      ui.groups = api.group_info(hub) or {}
       ui.status_key = haddr
       ui.status_at = now
     end
+    if not ui.groups then ui.groups = api.group_info(hub) or {} end
     local st = ui.status
     local num = "?"
     pcall(function() num = tostring(hub.Number) end)
     local status_text = string.format(
-      L("status"), num, tonumber(st.spares) or 0, tonumber(st.empty_bays) or 0,
-      st.task_on and L("on") or L("off"))
+      L("status"), num, tonumber(st.spares) or 0, tonumber(st.shelf_spares) or 0,
+      tonumber(st.empty_bays) or 0, st.task_on and L("on") or L("off"))
     set_text(W.status, W.cache, "status", status_text)
 
     local warn_text = ""
@@ -480,6 +586,29 @@ function M.create(api)
     refresh_button(W, W.role, string.format(L("role"), hc.default_role), true, style)
     refresh_button(W, W.size, string.format(L("size"), hc.default_size), true, style)
     refresh_button(W, W.reset, L("reset"), has_overrides, style)
+
+    local groups = ui.groups or {}
+    if #groups == 0 or not valid(W.group_col) then
+      if valid(W.group_col) then pcall(function() W.group_col:SetVisibility(1) end) end
+    else
+      if ui.group_idx < 1 or ui.group_idx > #groups then ui.group_idx = 1 end
+      local item = groups[ui.group_idx]
+      local gid = item.id
+      local g = api.get_group(gid, hub)
+      pcall(function() W.group_col:SetVisibility(0) end)
+      set_text(W.group_header, W.cache, "group_header", L("group_title"))
+      refresh_button(W, W.group_select,
+        string.format(L("group_selector"), tostring(gid), tonumber(item.count) or 0), #groups > 1, style)
+      refresh_button(W, W.group_policy, L(GROUP_MODE_KEY[g.mode] or "group_mode_auto"), true, style)
+      local auto = g.mode == "auto"
+      local inherited = L("inherited")
+      local role_txt = g.default_role .. ((not auto and not g.has_role) and (" " .. inherited) or "")
+      local size_txt = g.default_size .. ((not auto and not g.has_size) and (" " .. inherited) or "")
+      refresh_button(W, W.group_role, string.format(L("role"), role_txt), not auto, style)
+      refresh_button(W, W.group_size, string.format(L("size"), size_txt), not auto, style)
+      local has_go = g.has_mode or g.has_role or g.has_size
+      refresh_button(W, W.group_reset, L("group_reset"), has_go, style)
+    end
   end
 
   local last_warn_at, last_warn_msg = 0, ""
@@ -503,6 +632,8 @@ function M.create(api)
     ui.status_key = nil
     ui.status_at = 0
     ui.station = nil
+    ui.groups = nil
+    ui.group_idx = 1
   end
 
   function ui.tick()

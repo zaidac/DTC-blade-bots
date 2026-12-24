@@ -1,6 +1,6 @@
 # Blade Bots
 
-Mod de DataCenter Tycoon (DCT ModKit) que hace que los bots de servicio instalen **blades repuestos que ya están guardados en su propio bot hub** dentro de las **bahías vacías de los mainframes** asignados a ese hub.
+Mod de DataCenter Tycoon (DCT ModKit) que hace que los bots de servicio instalen **blades repuestos que ya están guardados en su propio bot hub o en las estanterías** dentro de las **bahías vacías de los mainframes** asignados a ese hub, y que usen blades de las estanterías cuando hace falta un repuesto para una **reparación pendiente**.
 
 No fabrica, encarga ni crea blades: usa el mismo trabajo de cambio de blade (`EDCTRepairJob::BladeSwap`) que el juego ya usa cuando un blade falla, y deja que el bot del hub haga el viaje y la instalación.
 
@@ -34,12 +34,12 @@ Cada `interval` segundos (solo el host):
 2. Se queda solo con los que son mainframes con almacenamiento de bahías (`BladeRepair.Stock.Bays`).
 3. Si algún mainframe de ese hub tiene un **cambio de blade por fallo pendiente** (job activo o bahía marcada como fallida), ese hub espera: los reemplazos por fallo tienen prioridad.
 4. Busca la primera bahía vacía de un mainframe del hub.
-5. Lee el inventario actual del hub (`hub.Magazine`) y el registro de blades (`DCTBladeRegistryComponent`) en ese momento; no da por hecho cantidades ni blueprints fijos.
-6. Elige un blade repuesto según la política de abajo.
+5. Lee el inventario actual del hub (`hub.Magazine`), las estanterías (`DCTSupplyShelf` / `BP_DCT_SupplyShelf_C`, sus `Compartments[].Stacks[]`) y el registro de blades (`DCTBladeRegistryComponent`) en ese momento; no da por hecho cantidades ni blueprints fijos.
+6. Elige un blade repuesto según la política de abajo (los blades del `Magazine` tienen preferencia en empates; si el mejor está en una estantería, lo mueve al `Magazine` del hub antes de pedir el trabajo).
 7. Pide al juego su propio trabajo de `BladeSwap` en esa bahía, haciendo que el `SwapReference` del mainframe apunte al repuesto elegido. El bot del hub despega, coge el blade del `Magazine` del hub y lo instala.
 8. Espera a que termine el trabajo y libera el hub para el siguiente. Hay como máximo **un trabajo nuevo por hub a la vez**.
 
-No toca otros mainframes del mundo que no estén en `Targets`, no usa blades de otro hub y no añade nada al `Magazine`.
+Además, si hay un **trabajo de reparación pendiente** en un mainframe del hub y el `Magazine` no tiene un blade compatible con su `SwapReference` (tamaño, rol, blueprint y piezas), el mod busca en las estanterías uno compatible y lo mueve al `Magazine` del hub para que el bot del juego pueda completar la reparación. No toca otros mainframes del mundo que no estén en `Targets`, no usa blades de otro hub y no fabrica nada.
 
 ## Política de selección (B + fallback A)
 
@@ -56,6 +56,20 @@ No toca otros mainframes del mundo que no estén en `Targets`, no usa blades de 
   8. cualquier blade compatible del hub
 - Los empates entre grupos mayoritarios prefieren el rol/tamaño por defecto y luego el nombre de blueprint en orden alfabético.
 - Se ignoran entradas que no sean `BladeS`/`BladeL`, sin `Instance` válida, con `Count <= 0`, sin entrada en el registro o marcadas con `FailedSlot >= 0`.
+
+### Políticas por grupo de racks (`RackGroup`)
+
+Cada mainframe tiene un `RackGroup` (0–7). La política del grupo tiene prioridad sobre la política normal del hub para los mainframes de ese grupo:
+
+- `Auto` — usa la política normal del hub (mayoría/default).
+- `Fixed role/size` — todos los mainframes del grupo buscan el mismo rol y tamaño configurados en el grupo.
+- `Varied roles` — los mainframes del grupo reciben roles distintos por round-robin (`compute → inference → mining → storage`, empezando por el rol configurado), con el tamaño base del grupo.
+- `Varied sizes` — los mainframes del grupo alternan el tamaño `S/L`, con el rol base del grupo.
+- `Varied role + size` — los mainframes del grupo recorren las 8 combinaciones rol+tamaño, empezando por la combinación configurada, para que cada rack tenga un tipo distinto.
+
+El orden de los racks dentro del grupo es estable: por nombre del mainframe y luego por nombre del actor. Los modos de grupo que no son `Auto` (`Fixed`, `Varied roles`, `Varied sizes`, `Varied role + size`) son **estrictos**: solo instalan un blade cuyo rol y tamaño coincidan exactamente con el tipo asignado al rack. Si no existe ese tipo en el `Magazine` del hub ni en las estanterías, el rack espera (se registra/avisa una vez por rack y bahía) y no se instala ningún blade de otro tipo.
+
+Los botones de rol/tamaño del grupo muestran `(hub)` cuando el valor se hereda del hub en vez de ser un override propio del grupo; `Reset group` elimina todos los overrides del grupo.
 
 ## Configuración
 
@@ -88,11 +102,17 @@ Los valores inválidos se normalizan a los valores por defecto (`role` y `size`)
 Al abrir la ventana de un **Bot Hub** en la pestaña **Tasks** aparece una sección **BLADE BOTS** (solo en el host). Los ajustes son por hub y se guardan en los datos del save del ModKit (`DCTMods/_saves/BladeBots/<slot>.json`):
 
 - **BladeBots: ON / OFF** — activa o desactiva solo las instalaciones de bahías vacías de ese hub. No afecta a los reemplazos por fallo del juego.
-- **Policy** — `Majority + default` (mayoría blueprint/rol, con fallback a los defaults) o `Default only` (siempre usa rol y tamaño por defecto del hub).
+- **Policy** — `Majority + default` (mayoría blueprint/rol, con fallback a los defaults) o `Default only` (siempre usa rol y tamaño por defecto del hub; es estricto: si no hay un blade de ese rol y tamaño en el hub/estanterías, espera y no instala otro tipo).
 - **Default role** — `compute` → `inference` → `mining` → `storage`.
 - **Default size** — `S` / `L`.
 - **Use global defaults** — borra los overrides del hub y vuelve a `config.json`.
-- Línea de estado: número de blades repuesto en el `Magazine`, bahías vacías detectadas en sus `Targets` y estado de la tarea del juego.
+- **GROUP POLICIES (este hub)** — sección para configurar políticas por `RackGroup` de los mainframes del hub:
+  - **Group** — selector que recorre los grupos de racks presentes en el hub, mostrando cuántos mainframes tiene el grupo en total.
+  - **Group policy** — `Auto (hub)`, `Fixed role/size`, `Varied roles`, `Varied sizes` o `Varied role + size`.
+  - **Default role / Default size** — rol y tamaño base del grupo (activos cuando la política del grupo no es `Auto`).
+  - **Reset group** — borra los overrides del grupo.
+  - Las políticas de grupo se guardan por save (`DCTMods/_saves/BladeBots/<slot>.json`) y se comparten entre hubs si un mismo grupo tiene mainframes en varios hubs.
+- Línea de estado: blades repuesto en el `Magazine` del hub, blades en estanterías, bahías vacías detectadas en sus `Targets` y estado de la tarea del juego.
 - Además se muestra un aviso si el mod está desactivado globalmente o si la tarea **Blade swaps** del propio Bot Hub está apagada en la pestaña **Tasks**.
 
 El mod también respeta el bit de la tarea **Blade swaps** (`hub.Tasks`, bit 64) del panel del Bot Hub: si esa tarea está desactivada en el juego, BladeBots no encola instalaciones en ese hub.
@@ -109,7 +129,8 @@ El mod también respeta el bit de la tarea **Blade swaps** (`hub.Tasks`, bit 64)
 
 - **Solo host:** en co-op los invitados no ejecutan ninguna acción.
 - **Solo `Targets`:** no se toca ningún mainframe que no esté listado en el `Targets` de un hub.
-- **Solo inventario del hub:** no se fabrican ni encargan blades; si no hay ninguno en `Magazine`, se avisa una vez y no se hace nada.
+- **Solo inventario existente:** no se fabrican ni encargan blades; se usan los del `Magazine` del hub y los de las estanterías (`DCTSupplyShelf`). Si no hay ninguno compatible, se avisa una vez y no se hace nada. Al usar uno de estantería se pasa al `Magazine` del hub para que el bot del juego lo pueda recoger.
+- **Estanterías:** se revisan todas las estanterías de suministros (`DCTSupplyShelf` / `BP_DCT_SupplyShelf_C`) del mundo; no hay afinidad por distancia al hub.
 - **Un trabajo por hub:** evita quedarse sin repuestos reservados y deja prioridad a los fallos reales.
 - **Bahías implícitas / mainframes nuevos:** cada mainframe tiene 8 bahías, pero el juego puede guardar `BladeRepair.Stock.Bays` con menos de 8 entradas si aún no se han usado. El mod cuenta las entradas que faltan como bahías vacías y, justo antes de instalar, añade las entradas vacías necesarias hasta 8 copiando una `DCTItemStack` limpia de otra bahía o del `Magazine` de un hub. Así también rellena mainframes nuevos con `Bays=[]` o parciales. La sección del Bot Hub muestra `Empty bays` contando esas bahías implícitas.
 - **Sin tocar otros mods:** no modifica ajustes globales como `BladeMeanMinutes` ni `MinSecondsBetweenBladeFailures`.
@@ -117,15 +138,16 @@ El mod también respeta el bit de la tarea **Blade swaps** (`hub.Tasks`, bit 64)
 
 ## Pruebas
 
-El mod registra pruebas dentro del juego para la lógica pura (normalización de configuración, mayoría blueprint/rol, default de mainframe vacío, fallback A, desempates, ajustes por hub y bit de la tarea Blade swaps). Se ejecutan con la herramienta MCP `run_tests` del ModKit (`DCT.test`).
+El mod registra pruebas dentro del juego para la lógica pura (normalización de configuración, mayoría blueprint/rol, default de mainframe vacío, fallback A, desempates, ajustes por hub, ajustes/ciclos de variedad por grupo, selección estricta de grupo, emparejamiento de estanterías y bit de la tarea Blade swaps). Se ejecutan con la herramienta MCP `run_tests` del ModKit (`DCT.test`).
 
 Además se validó en la partida de prueba:
 
 - El juego acepta `BladeS` en un mainframe de bahías L y viceversa.
 - El trabajo `BladeSwap` iniciado por el mod hace que un bot del hub correcto retire el blade del `Magazine`, lo lleve e instale en la bahía vacía.
 - La selección por mayoría de blueprint/rol elige el repuesto correcto y el fallback por rol/tamaño instala un blade de otro tamaño cuando no hay del tipo mayoritario.
-- Un fallo real (`BladeRepair.State.Job = 14` con bahía en `State = 1`) se resuelve por el juego y el mod no interfiere.
+- Un fallo real (`BladeRepair.State.Job = 14` con bahía en `State = 1`) se resuelve por el juego; si falta el blade compatible en el hub, el mod lo busca en las estanterías y lo mueve al `Magazine`.
 - En mainframes nuevos con `Stock.Bays` vacío o parcial, el mod añade la entrada de bahía que falta y el bot del hub instala el blade en ella.
+- Se comprobó en partida la lectura/escritura de `Compartments[].Stacks[]` de las estanterías y que `OnRep_Compartments`/`OnRep_Hub` son invocables; la transferencia completa de estantería a `Magazine` se probó en simulación junto con la lógica de emparejamiento.
 
 ## Registro
 

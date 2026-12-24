@@ -18,7 +18,7 @@
 -- Only the host acts, only on mainframes listed in a hub's Targets, and only with blades already in that
 -- hub's Magazine. A pending real blade-failure job in the hub always goes first.
 
-local VERSION = "1.2.0"
+local VERSION = "1.5.0"
 
 local UI = require("bladebots_ui")
 
@@ -35,9 +35,12 @@ local DEFAULTS = {
 
 local ROLES = { compute = 0, inference = 1, mining = 2, storage = 3 }
 local ROLE_NAMES = { [0] = "compute", [1] = "inference", [2] = "mining", [3] = "storage" }
+local ROLE_CYCLE = { "compute", "inference", "mining", "storage" }
 local SIZES = { S = 0, L = 1 }
 local SIZE_NAMES = { [0] = "S", [1] = "L" }
 local ITEM_NAMES = { [0] = "BladeS", [1] = "BladeL" }
+local GROUP_MODES = { "auto", "fixed", "roles", "sizes", "both" }
+local GROUP_MODE_SET = { auto = true, fixed = true, roles = true, sizes = true, both = true }
 
 local JOB_BLADE_SWAP = 14
 local BLADE_BAY_COUNT = 8 -- every mainframe has 8 blade bays; missing trailing entries are implied empty bays
@@ -54,12 +57,14 @@ local SCAN_TICK_MS = 500
 local TEXT = {
   en = {
     installed = "BladeBots: %s installed in %s (bay %d)",
-    no_blades = "BladeBots: no spare blade in %s for %s",
+    no_blades = "BladeBots: no spare blade in %s or its shelves for %s",
+    no_group_blade = "BladeBots: waiting for %s %s blade for %s (%s, bay %d)",
     timeout = "BladeBots: blade job for %s did not finish in time; leaving it to the game",
   },
   es = {
     installed = "BladeBots: %s instalado en %s (bahía %d)",
-    no_blades = "BladeBots: no hay blade repuesto en %s para %s",
+    no_blades = "BladeBots: no hay blade repuesto en %s ni en sus estanterías para %s",
+    no_group_blade = "BladeBots: esperando blade %s %s para %s (%s, bahía %d)",
     timeout = "BladeBots: el trabajo de blade para %s no terminó a tiempo; se deja al juego",
   },
 }
@@ -250,6 +255,71 @@ local function reset_hub(hub)
   debug_log("hub settings reset to global defaults")
 end
 
+-- Per-group (RackGroup) policies ----------------------------------------------------------------
+
+local function group_key(group_id)
+  return "group_" .. tostring(group_id)
+end
+
+local function group_override(group_id, create)
+  local data = save_store()
+  if not data then return nil end
+  if type(data.groups) ~= "table" then
+    if not create then return nil end
+    data.groups = {}
+  end
+  local key = group_key(group_id)
+  local entry = data.groups[key]
+  if type(entry) ~= "table" then
+    if not create then return nil end
+    entry = {}
+    data.groups[key] = entry
+  end
+  return entry
+end
+
+local function effective_group(raw, hub_conf, conf)
+  raw = type(raw) == "table" and raw or {}
+  conf = conf or cfg
+  local base_role = tostring((hub_conf and hub_conf.default_role) or conf.default_role):lower()
+  if not ROLES[base_role] then base_role = DEFAULTS.default_role end
+  local base_size = tostring((hub_conf and hub_conf.default_size) or conf.default_size):upper()
+  if not SIZES[base_size] then base_size = DEFAULTS.default_size end
+  local role = tostring(raw.default_role or base_role):lower()
+  if not ROLES[role] then role = base_role end
+  local size = tostring(raw.default_size or base_size):upper()
+  if not SIZES[size] then size = base_size end
+  local mode = raw.mode
+  if not GROUP_MODE_SET[mode] then mode = "auto" end
+  return {
+    mode = mode,
+    default_role = role,
+    default_size = size,
+    has_mode = raw.mode ~= nil,
+    has_role = raw.default_role ~= nil,
+    has_size = raw.default_size ~= nil,
+  }
+end
+
+local function group_effective(group_id, hub_conf)
+  return effective_group(group_override(group_id, false), hub_conf, cfg)
+end
+
+local function set_group_field(group_id, field, value)
+  local entry = group_override(group_id, true)
+  if not entry then return false end
+  entry[field] = value
+  debug_log("group %s setting %s=%s", tostring(group_id), tostring(field), tostring(value))
+  return true
+end
+
+local function reset_group(group_id)
+  local data = save_store()
+  if not data then return end
+  if type(data.groups) == "table" then data.groups[group_key(group_id)] = nil end
+  debug_log("group %s settings reset", tostring(group_id))
+end
+
 local function task_bit_on(tasks)
   local t = tonumber(tasks)
   if not t then return true end
@@ -388,6 +458,98 @@ local function choose_blade(candidates, target, conf)
   return best, best_rank
 end
 
+-- Strict policies (group fixed/varied and hub "Default only") require the exact role and size.
+-- They never fall back to another blade type; if none is available the rack waits.
+local function strict_candidates(candidates, target, strict)
+  if not strict then return candidates end
+  local out = {}
+  if not target then return out end
+  for _, c in ipairs(candidates) do
+    if c.role == target.role and c.size == target.size then out[#out + 1] = c end
+  end
+  return out
+end
+
+local function group_racks(group_id)
+  local list = {}
+  for _, mf in ipairs(DCT.find_all("DCTMainframe") or {}) do
+    if DCT.valid(mf) then
+      local ok, g = pcall(function() return tonumber(mf.RackGroup) end)
+      if ok and g == group_id then list[#list + 1] = mf end
+    end
+  end
+  table.sort(list, function(a, b)
+    local an, bn = rack_name(a), rack_name(b)
+    if an ~= bn then return an < bn end
+    local af, bf = "", ""
+    pcall(function() af = a:GetFName():ToString() end)
+    pcall(function() bf = b:GetFName():ToString() end)
+    return af < bf
+  end)
+  return list
+end
+
+local function group_rack_index(mf, group_id)
+  local racks = group_racks(group_id)
+  local addr = addr_of(mf)
+  for i, r in ipairs(racks) do
+    if addr and addr_of(r) == addr then return i, #racks end
+  end
+  return 1, #racks
+end
+
+local function group_type_for(g, idx)
+  idx = math.max(1, tonumber(idx) or 1)
+  local role, size = g.default_role, g.default_size
+  if g.mode == "roles" then
+    local start = 1
+    for i, r in ipairs(ROLE_CYCLE) do
+      if r == g.default_role then start = i; break end
+    end
+    role = ROLE_CYCLE[((start - 1 + (idx - 1)) % #ROLE_CYCLE) + 1]
+  elseif g.mode == "sizes" then
+    local other = g.default_size == "S" and "L" or "S"
+    size = ((idx - 1) % 2 == 0) and g.default_size or other
+  elseif g.mode == "both" then
+    local combos, seen = {}, {}
+    local function add(r, s)
+      local k = r .. "|" .. s
+      if not seen[k] then seen[k] = true; combos[#combos + 1] = { role = r, size = s } end
+    end
+    add(g.default_role, g.default_size)
+    for _, r in ipairs(ROLE_CYCLE) do
+      if r ~= g.default_role then add(r, g.default_size) end
+    end
+    local other = g.default_size == "S" and "L" or "S"
+    add(g.default_role, other)
+    for _, r in ipairs(ROLE_CYCLE) do
+      if r ~= g.default_role then add(r, other) end
+    end
+    local c = combos[((idx - 1) % #combos) + 1]
+    role, size = c.role, c.size
+  end
+  return role, size
+end
+
+-- Returns nil when the group uses the hub's normal policy (mode auto). Otherwise returns the
+-- explicit target blade type for this rack, the fallback defaults, the group id and the mode.
+local function group_target_for_rack(mf, hs)
+  local okg, gid = pcall(function() return tonumber(mf.RackGroup) end)
+  if not okg or gid == nil then return nil end
+  local g = group_effective(gid, hs)
+  if g.mode == "auto" then return nil, nil, gid, g end
+  local idx = 1
+  if g.mode == "roles" or g.mode == "sizes" or g.mode == "both" then
+    idx = group_rack_index(mf, gid)
+  end
+  local role, size = group_type_for(g, idx)
+  local conf = { default_role = role, default_size = size }
+  local target = make_target(nil, conf)
+  target.source = "group_" .. g.mode
+  local fallback = { default_role = g.default_role, default_size = g.default_size }
+  return target, fallback, gid, g
+end
+
 -- World reading ------------------------------------------------------------------------------------
 
 local function read_registry_map()
@@ -405,12 +567,15 @@ local function read_registry_map()
       if not id or id <= 0 then return nil end
       local bp = text_of(b.Blueprint)
       if bp == "" or bp == "None" then bp = nil end
+      local parts = 0
+      pcall(function() parts = array_len(b.Parts) end)
       return {
         id = id,
         size = tonumber(b.Size) or 0,
         role = tonumber(b.Role) or 0,
         blueprint = bp,
         failed_slot = tonumber(b.FailedSlot) or -1,
+        parts_count = parts,
       }
     end)
     if okb and info then map[info.id] = info end
@@ -439,9 +604,11 @@ local function read_hub_blades(hub, registry_map)
         id = inst,
         item = item,
         mag_index = i,
+        source = "hub",
         size = info.size,
         role = info.role,
         blueprint = info.blueprint,
+        parts_count = info.parts_count,
         size_name = SIZE_NAMES[info.size] or tostring(info.size),
         role_name = ROLE_NAMES[info.role] or tostring(info.role),
       }
@@ -449,6 +616,217 @@ local function read_hub_blades(hub, registry_map)
     if okb and cand then out[#out + 1] = cand end
   end
   return out
+end
+
+-- Storage shelves (DCTSupplyShelf / BP_DCT_SupplyShelf_C) also hold spare blades. A blade on a shelf
+-- is not seen by the hub's own BladeSwap job until it is in the hub Magazine, so the mod moves the
+-- chosen shelf entry into that hub's Magazine when it is needed for an empty bay or a pending repair.
+
+local function shelf_actors()
+  local list, seen = {}, {}
+  local function add(o)
+    if DCT.valid(o) then
+      local a = addr_of(o)
+      if a and not seen[a] then
+        seen[a] = true
+        list[#list + 1] = o
+      end
+    end
+  end
+  local ok, arr = pcall(function() return DCT.find_all("DCTSupplyShelf") end)
+  if ok and arr then for _, o in ipairs(arr) do add(o) end end
+  local ok2, arr2 = pcall(function() return FindAllOf("BP_DCT_SupplyShelf_C") end)
+  if ok2 and arr2 then for _, o in ipairs(arr2) do add(o) end end
+  return list
+end
+
+local function read_shelf_blades(registry_map)
+  local out = {}
+  for _, shelf in ipairs(shelf_actors()) do
+    local comps
+    local ok = pcall(function() comps = shelf.Compartments end)
+    if ok and comps then
+      local cn = array_len(comps)
+      for ci = 1, cn do
+        local stacks
+        local oks = pcall(function() stacks = comps[ci].Stacks end)
+        if oks and stacks then
+          for si = 1, array_len(stacks) do
+            local okb, cand = pcall(function()
+              local e = stacks[si]
+              local item = text_of(e.Item)
+              local count = tonumber(e.Count) or 0
+              local inst = tonumber(e.Instance) or 0
+              if item ~= "BladeS" and item ~= "BladeL" then return nil end
+              if count <= 0 or inst <= 0 then return nil end
+              local info = registry_map[inst]
+              if not info then return nil end
+              if info.failed_slot and info.failed_slot >= 0 then return nil end
+              return {
+                id = inst,
+                item = item,
+                source = "shelf",
+                shelf = shelf,
+                shelf_addr = addr_of(shelf),
+                comp_idx = ci,
+                stack_idx = si,
+                count = count,
+                size = info.size,
+                role = info.role,
+                blueprint = info.blueprint,
+                parts_count = info.parts_count,
+                size_name = SIZE_NAMES[info.size] or tostring(info.size),
+                role_name = ROLE_NAMES[info.role] or tostring(info.role),
+              }
+            end)
+            if okb and cand then out[#out + 1] = cand end
+          end
+        end
+      end
+    end
+  end
+  return out
+end
+
+local function move_shelf_blade_to_hub(hub, cand)
+  local shelf = cand.shelf
+  if not DCT.valid(shelf) or not DCT.valid(hub) then return false, "invalid shelf or hub" end
+  local entry_stack
+  local ok = pcall(function()
+    local comps = shelf.Compartments
+    entry_stack = comps[cand.comp_idx].Stacks[cand.stack_idx]
+  end)
+  if not ok or not entry_stack then return false, "shelf stack not found" end
+  local item = text_of(entry_stack.Item)
+  local inst = tonumber(entry_stack.Instance) or 0
+  local count = tonumber(entry_stack.Count) or 0
+  if item ~= cand.item or inst ~= cand.id or count <= 0 then return false, "shelf stack changed" end
+
+  local mag
+  local okm = pcall(function() mag = hub.Magazine end)
+  if not okm or not mag then return false, "hub magazine not found" end
+  local n = array_len(mag)
+  local ok_add = pcall(function() mag[n + 1] = entry_stack end)
+  if not ok_add then return false, "could not append to hub magazine" end
+  local new_idx = n + 1
+  local ok_fill = pcall(function()
+    DCT.set(hub, "Magazine[" .. new_idx .. "].Item", cand.item)
+    DCT.set(hub, "Magazine[" .. new_idx .. "].Instance", cand.id)
+    DCT.set(hub, "Magazine[" .. new_idx .. "].State", 0)
+    DCT.set(hub, "Magazine[" .. new_idx .. "].Count", 1)
+  end)
+  if not ok_fill then
+    pcall(function()
+      DCT.set(hub, "Magazine[" .. new_idx .. "].Item", "None")
+      DCT.set(hub, "Magazine[" .. new_idx .. "].Instance", 0)
+      DCT.set(hub, "Magazine[" .. new_idx .. "].Count", 0)
+      DCT.set(hub, "Magazine[" .. new_idx .. "].State", 0)
+    end)
+    return false, "could not fill hub magazine entry"
+  end
+
+  local remaining = count - 1
+  local ok_clear = pcall(function()
+    local p = "Compartments[" .. cand.comp_idx .. "].Stacks[" .. cand.stack_idx .. "]"
+    if remaining <= 0 then
+      DCT.set(shelf, p .. ".Item", "None")
+      DCT.set(shelf, p .. ".Instance", 0)
+      DCT.set(shelf, p .. ".State", 0)
+      DCT.set(shelf, p .. ".Count", 0)
+    else
+      DCT.set(shelf, p .. ".Count", remaining)
+    end
+  end)
+  if not ok_clear then
+    pcall(function()
+      DCT.set(hub, "Magazine[" .. new_idx .. "].Item", "None")
+      DCT.set(hub, "Magazine[" .. new_idx .. "].Instance", 0)
+      DCT.set(hub, "Magazine[" .. new_idx .. "].Count", 0)
+      DCT.set(hub, "Magazine[" .. new_idx .. "].State", 0)
+    end)
+    return false, "could not clear shelf stack"
+  end
+  pcall(function() shelf:OnRep_Compartments() end)
+  pcall(function() hub:OnRep_Hub() end)
+  return true
+end
+
+local function blade_matches_ref(cand, ref)
+  if not cand or not ref then return false end
+  if ref.size ~= nil and cand.size ~= ref.size then return false end
+  if ref.role ~= nil and cand.role ~= ref.role then return false end
+  if ref.blueprint ~= nil and cand.blueprint ~= ref.blueprint then return false end
+  if ref.parts_count and ref.parts_count > 0 and cand.parts_count and cand.parts_count ~= ref.parts_count then
+    return false
+  end
+  return true
+end
+
+local function pending_repair_reference(mf, registry_map)
+  local st
+  local ok = pcall(function() st = mf.BladeRepair.State end)
+  if not ok or not st then return nil end
+  if (tonumber(st.Job) or 0) ~= JOB_BLADE_SWAP then return nil end
+  local ref = nil
+  pcall(function() ref = mf.SwapReference end)
+  local size, role, bp, parts = nil, nil, nil, 0
+  if ref then
+    pcall(function()
+      size = tonumber(ref.Size)
+      role = tonumber(ref.Role)
+      local bpn = text_of(ref.Blueprint)
+      if bpn ~= "" and bpn ~= "None" then bp = bpn end
+      parts = array_len(ref.Parts)
+    end)
+  end
+  if size == nil or role == nil or bp == nil then
+    local slot = tonumber(st.Slot) or 0
+    local inst = 0
+    pcall(function()
+      local bays = mf.BladeRepair.Stock.Bays
+      local bay = bays[slot + 1]
+      inst = bay and tonumber(bay.Instance) or 0
+    end)
+    local info = inst > 0 and registry_map[inst] or nil
+    if info then
+      size, role, bp, parts = info.size, info.role, info.blueprint, info.parts_count or parts
+    end
+  end
+  if size == nil or role == nil then return nil end
+  return { size = size, role = role, blueprint = bp, parts_count = parts }
+end
+
+local function supply_shelf_blades_for_repairs(hub, mfs, registry_map)
+  local hub_blades = read_hub_blades(hub, registry_map)
+  local shelves = nil
+  for _, mf in ipairs(mfs) do
+    local ref = pending_repair_reference(mf, registry_map)
+    if ref then
+      local satisfied = false
+      for _, c in ipairs(hub_blades) do
+        if blade_matches_ref(c, ref) then satisfied = true; break end
+      end
+      if not satisfied then
+        if shelves == nil then shelves = read_shelf_blades(registry_map) end
+        local chosen, chosen_i = nil, nil
+        for i, c in ipairs(shelves) do
+          if blade_matches_ref(c, ref) then chosen, chosen_i = c, i break end
+        end
+        if chosen then
+          local ok, err = move_shelf_blade_to_hub(hub, chosen)
+          if ok then
+            DCT.log("BladeBots: moved %s (#%d) from shelf to %s for repair of %s",
+              describe_blade(chosen.size_name, chosen.role_name, chosen.blueprint),
+              chosen.id, hub_name(hub), rack_name(mf))
+            hub_blades[#hub_blades + 1] = chosen
+            table.remove(shelves, chosen_i)
+          else
+            DCT.warn("could not move shelf blade #%d to %s: %s", chosen.id, hub_name(hub), tostring(err))
+          end
+        end
+      end
+    end
+  end
 end
 
 local function read_rack_profile(mf, registry_map, conf)
@@ -498,6 +876,27 @@ local function unique_hub_mainframes(hub)
       end
     end
   end
+  return out
+end
+
+local function hub_group_info(hub)
+  local counts, present, seen = {}, {}, {}
+  for _, mf in ipairs(DCT.find_all("DCTMainframe") or {}) do
+    if DCT.valid(mf) then
+      local ok, g = pcall(function() return tonumber(mf.RackGroup) end)
+      if ok and g then counts[g] = (counts[g] or 0) + 1 end
+    end
+  end
+  for _, mf in ipairs(unique_hub_mainframes(hub)) do
+    local ok, g = pcall(function() return tonumber(mf.RackGroup) end)
+    if ok and g and not seen[g] then
+      seen[g] = true
+      present[#present + 1] = g
+    end
+  end
+  table.sort(present)
+  local out = {}
+  for _, g in ipairs(present) do out[#out + 1] = { id = g, count = counts[g] or 0 } end
   return out
 end
 
@@ -639,6 +1038,32 @@ local function count_hub_spares(hub)
       local n = tonumber(e.Count) or 0
       if (item == "BladeS" or item == "BladeL") and inst > 0 and n > 0 then count = count + 1 end
     end)
+  end
+  return count
+end
+
+local function count_shelf_spares()
+  local count = 0
+  for _, shelf in ipairs(shelf_actors()) do
+    local comps
+    local ok = pcall(function() comps = shelf.Compartments end)
+    if ok and comps then
+      for ci = 1, array_len(comps) do
+        local stacks
+        local oks = pcall(function() stacks = comps[ci].Stacks end)
+        if oks and stacks then
+          for si = 1, array_len(stacks) do
+            pcall(function()
+              local e = stacks[si]
+              local item = text_of(e.Item)
+              local inst = tonumber(e.Instance) or 0
+              local n = tonumber(e.Count) or 0
+              if (item == "BladeS" or item == "BladeL") and inst > 0 and n > 0 then count = count + 1 end
+            end)
+          end
+        end
+      end
+    end
   end
   return count
 end
@@ -958,6 +1383,9 @@ local function process_hub(hub, haddr, registry_map, waddr)
   local mfs = unique_hub_mainframes(hub)
   if #mfs == 0 then return end
 
+  -- First make sure pending blade-failure repairs can find a matching spare on the shelves.
+  supply_shelf_blades_for_repairs(hub, mfs, registry_map)
+
   -- A real blade failure waiting for a bot goes first: do not queue anything in this hub meanwhile.
   for _, mf in ipairs(mfs) do
     if rack_has_failure_or_job(mf) then
@@ -972,29 +1400,77 @@ local function process_hub(hub, haddr, registry_map, waddr)
       local bay_idx = first_empty_bay(mf)
       if bay_idx then
         local profile = read_rack_profile(mf, registry_map, hs)
-        local target = make_target(hs.policy == "default" and nil or profile, hs)
+        local group_target, group_conf, gid, gcfg = group_target_for_rack(mf, hs)
+        local target, choose_conf
+        if group_target then
+          target, choose_conf = group_target, group_conf
+        else
+          target = make_target(hs.policy == "default" and nil or profile, hs)
+          choose_conf = hs
+        end
         local candidates = read_hub_blades(hub, registry_map)
+        for _, c in ipairs(read_shelf_blades(registry_map)) do candidates[#candidates + 1] = c end
         if #candidates == 0 then
           local key = maddr .. ":" .. bay_idx
           if not runtime.warned[key] then
             runtime.warned[key] = true
-            DCT.log("BladeBots: no spare blade in %s for %s (bay %d)",
+            DCT.log("BladeBots: no spare blade in %s or its shelves for %s (bay %d)",
               hub_name(hub), rack_name(mf), bay_idx)
             local t = T()
             pcall(toast, string.format(t.no_blades, hub_name(hub), rack_name(mf)), "warning")
           end
+          return
         else
-          local chosen, rank = choose_blade(candidates, target, hs)
-          if chosen then
-            local profile_desc = profile and describe_blade(SIZE_NAMES[profile.size], ROLE_NAMES[profile.role], profile.blueprint) or "empty"
-            if hs.policy == "default" then profile_desc = "default only" end
-            debug_log("%s bay %d: profile=%s chosen=%s (#%d) rank=%d candidates=%d",
-              rack_name(mf), bay_idx, profile_desc,
-              describe_blade(chosen.size_name, chosen.role_name, chosen.blueprint), chosen.id, rank, #candidates)
-            stage_job(hub, haddr, mf, maddr, bay_idx, chosen, target, rank, waddr)
+          local strict = group_target ~= nil or hs.policy == "default"
+          local pool = strict_candidates(candidates, target, strict)
+          if #pool == 0 then
+            local size_name = SIZE_NAMES[target.size] or tostring(target.size)
+            local role_name = ROLE_NAMES[target.role] or tostring(target.role)
+            local scope_txt = group_target and ("group " .. tostring(gid)) or "hub default"
+            local key = string.format("%s:%d:strict:%s:%s", maddr, bay_idx, role_name, size_name)
+            if not runtime.warned[key] then
+              runtime.warned[key] = true
+              local wait_text = string.format(
+                "BladeBots: waiting for %s %s blade for %s (%s, bay %d)",
+                size_name, role_name, rack_name(mf), scope_txt, bay_idx)
+              DCT.log(wait_text)
+              local t = T()
+              local msg = string.format(t.no_group_blade or t.no_blades,
+                size_name, role_name, rack_name(mf), scope_txt, bay_idx)
+              pcall(toast, msg, "warning")
+            end
+          else
+            local chosen, rank = choose_blade(pool, target, choose_conf)
+            if chosen then
+              local profile_desc = profile and describe_blade(SIZE_NAMES[profile.size], ROLE_NAMES[profile.role], profile.blueprint) or "empty"
+              if hs.policy == "default" then profile_desc = "default only" end
+              if group_target then
+                profile_desc = string.format("group %s/%s -> %s %s", tostring(gid), tostring(gcfg and gcfg.mode),
+                  tostring(ROLE_NAMES[target.role]), tostring(SIZE_NAMES[target.size]))
+              end
+              debug_log("%s bay %d: profile=%s chosen=%s (#%d) rank=%d candidates=%d strict=%s",
+                rack_name(mf), bay_idx, profile_desc,
+                describe_blade(chosen.size_name, chosen.role_name, chosen.blueprint), chosen.id, rank, #candidates, tostring(strict))
+              local can_stage = true
+              if chosen.source == "shelf" then
+                local ok, err = move_shelf_blade_to_hub(hub, chosen)
+                if ok then
+                  DCT.log("BladeBots: moved %s (#%d) from shelf to %s for %s",
+                    describe_blade(chosen.size_name, chosen.role_name, chosen.blueprint),
+                    chosen.id, hub_name(hub), rack_name(mf))
+                  chosen.source = "hub"
+                else
+                  DCT.warn("could not move shelf blade #%d to %s: %s", chosen.id, hub_name(hub), tostring(err))
+                  can_stage = false
+                end
+              end
+              if can_stage then
+                stage_job(hub, haddr, mf, maddr, bay_idx, chosen, target, rank, waddr)
+              end
+              return -- at most one new job per hub per scan
+            end
           end
         end
-        return -- at most one new job per hub per scan
       end
     end
   end
@@ -1036,10 +1512,15 @@ hub_ui = UI.create({
   hub_status = function(hub)
     return {
       spares = count_hub_spares(hub),
+      shelf_spares = count_shelf_spares(),
       empty_bays = count_hub_empty_bays(hub),
       task_on = hub_task_enabled(hub),
     }
   end,
+  group_info = function(hub) return hub_group_info(hub) end,
+  get_group = function(group_id, hub) return group_effective(group_id, hub_effective(hub)) end,
+  set_group = function(group_id, field, value) return set_group_field(group_id, field, value) end,
+  reset_group = function(group_id) reset_group(group_id) end,
   is_host = function() return is_host() end,
   hub_label = function(hub) return hub_name(hub) end,
 })
@@ -1217,4 +1698,66 @@ DCT.test("BladeBots: per-hub settings and blade task bit", function(check)
   check.equal(total_empty_slots(4, 0), 4, "a 4-bay mainframe implies 4 more")
   check.equal(total_empty_slots(8, 0), 0, "a full mainframe has no empty slot")
   check.equal(total_empty_slots(5, 1), 4, "existing empty plus implied slots")
+end)
+
+DCT.test("BladeBots: shelf blade matches a repair reference", function(check)
+  local ref = { size = 1, role = 0, blueprint = "Bp2", parts_count = 10 }
+  check.equal(blade_matches_ref({ size = 1, role = 0, blueprint = "Bp2", parts_count = 10 }, ref), true, "exact metadata")
+  check.equal(blade_matches_ref({ size = 0, role = 0, blueprint = "Bp2", parts_count = 10 }, ref), false, "wrong size")
+  check.equal(blade_matches_ref({ size = 1, role = 1, blueprint = "Bp2", parts_count = 10 }, ref), false, "wrong role")
+  check.equal(blade_matches_ref({ size = 1, role = 0, blueprint = "Bp1", parts_count = 10 }, ref), false, "wrong blueprint")
+  check.equal(blade_matches_ref({ size = 1, role = 0, blueprint = "Bp2", parts_count = 5 }, ref), false, "wrong parts count")
+  check.equal(blade_matches_ref({ size = 1, role = 0, blueprint = "Bp2" }, { size = 1, role = 0 }), true, "reference without blueprint")
+end)
+
+DCT.test("BladeBots: per-group policies and variety cycles", function(check)
+  local conf = normalize(DEFAULTS)
+  local hubc = { default_role = "compute", default_size = "L" }
+  local g = effective_group({}, hubc, conf)
+  check.equal(g.mode, "auto", "default group mode")
+  check.equal(g.default_size, "L", "inherits hub size")
+  local g2 = effective_group({ mode = "roles", default_role = "MINING", default_size = "s" }, hubc, conf)
+  check.equal(g2.mode, "roles", "group mode roles")
+  check.equal(g2.default_role, "mining", "group role normalized")
+  check.equal(g2.default_size, "S", "group size normalized")
+  check.equal(effective_group({ mode = "nope" }, hubc, conf).mode, "auto", "invalid group mode falls back")
+  local fixed = effective_group({ mode = "fixed", default_role = "storage", default_size = "L" }, hubc, conf)
+  local r, s = group_type_for(fixed, 3)
+  check.equal(r, "storage", "fixed role for every rack")
+  check.equal(s, "L", "fixed size for every rack")
+  local roles = effective_group({ mode = "roles", default_role = "compute", default_size = "L" }, hubc, conf)
+  local r1 = group_type_for(roles, 1)
+  local r2 = group_type_for(roles, 2)
+  local r5 = group_type_for(roles, 5)
+  check.equal(r1, "compute", "roles cycle starts at configured role")
+  check.equal(r2, "inference", "roles cycle next role")
+  check.equal(r5, "compute", "roles cycle wraps")
+  local sizes = effective_group({ mode = "sizes", default_role = "compute", default_size = "L" }, hubc, conf)
+  local _, s1 = group_type_for(sizes, 1)
+  local _, s2 = group_type_for(sizes, 2)
+  check.equal(s1, "L", "sizes cycle starts at configured size")
+  check.equal(s2, "S", "sizes cycle alternates")
+  local both = effective_group({ mode = "both", default_role = "compute", default_size = "L" }, hubc, conf)
+  local br1, bs1 = group_type_for(both, 1)
+  local br2, bs2 = group_type_for(both, 2)
+  local br5, bs5 = group_type_for(both, 5)
+  check.equal(br1, "compute", "both starts at configured role")
+  check.equal(bs1, "L", "both starts at configured size")
+  check.equal(br2, "inference", "both changes role")
+  check.equal(br5, "compute", "both wraps roles after 4")
+  check.equal(bs2, "L", "both keeps first size for first 4 racks")
+  local _, bs5b = group_type_for(both, 5); check.equal(bs5b, "S", "both switches size after 4 racks")
+  local target = { role = 3, size = 1 }
+  local cands = {
+    { id = 1, role = 0, size = 0 },
+    { id = 2, role = 0, size = 1 },
+    { id = 3, role = 3, size = 1 },
+    { id = 4, role = 3, size = 0 },
+  }
+  local strict = strict_candidates(cands, target, true)
+  check.equal(#strict, 1, "strict policy keeps only exact role and size")
+  check.equal(strict[1] and strict[1].id, 3, "strict winner is L storage")
+  local none = strict_candidates({ { id = 1, role = 0, size = 0 }, { id = 2, role = 0, size = 1 } }, target, true)
+  check.equal(#none, 0, "strict policy refuses other roles/sizes")
+  check.equal(#strict_candidates(cands, target, false), 4, "non-strict policy keeps all candidates")
 end)
