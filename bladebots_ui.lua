@@ -78,7 +78,7 @@ local GROUP_MODE_KEY = {
 local GROUP_LETTERS = "ABCDEF"
 local function group_letter(group_id)
   local n = tonumber(group_id)
-  if n and n >= 0 and n < #GROUP_LETTERS then return GROUP_LETTERS:sub(n + 1, n + 1) end
+  if n and n >= 1 and n <= #GROUP_LETTERS then return GROUP_LETTERS:sub(n, n) end
   return nil
 end
 local function group_scope_label(group_id)

@@ -18,7 +18,7 @@
 -- Only the host acts, only on mainframes listed in a hub's Targets, and only with blades already in that
 -- hub's Magazine. A pending real blade-failure job in the hub always goes first.
 
-local VERSION = "1.5.2"
+local VERSION = "1.5.3"
 
 local UI = require("bladebots_ui")
 
@@ -41,8 +41,8 @@ local SIZE_NAMES = { [0] = "S", [1] = "L" }
 local ITEM_NAMES = { [0] = "BladeS", [1] = "BladeL" }
 local GROUP_MODES = { "auto", "fixed", "roles", "sizes", "both" }
 local GROUP_MODE_SET = { auto = true, fixed = true, roles = true, sizes = true, both = true }
-local GROUP_LETTERS = "ABCDEF" -- the game has groups A-F; RackGroup >= 6 is unassigned
-local UNASSIGNED_GROUP = 6
+local GROUP_LETTERS = "ABCDEF" -- RackGroup 1..6 = A..F; RackGroup 0 (and other values) = Unassigned
+local UNASSIGNED_GROUP = 0
 
 local JOB_BLADE_SWAP = 14
 local BLADE_BAY_COUNT = 8 -- every mainframe has 8 blade bays; missing trailing entries are implied empty bays
@@ -259,11 +259,12 @@ end
 
 -- Per-group (RackGroup) policies ----------------------------------------------------------------
 
--- The game has groups A-F (RackGroup 0..5); RackGroup 6 or other values mean "Unassigned".
+-- Verified in game with WBP_DCT_RackService_C.GroupSelector:
+--   RackGroup 0 = "-" (Unassigned), 1 = A, 2 = B, 3 = C, 4 = D, 5 = E, 6 = F.
 local function group_letter(group_id)
   local n = tonumber(group_id)
-  if n and n >= 0 and n < #GROUP_LETTERS then
-    return GROUP_LETTERS:sub(n + 1, n + 1)
+  if n and n >= 1 and n <= #GROUP_LETTERS then
+    return GROUP_LETTERS:sub(n, n)
   end
   return nil
 end
@@ -279,26 +280,58 @@ end
 
 local function rack_group_id(mf)
   local ok, g = pcall(function() return tonumber(mf.RackGroup) end)
-  if ok and g and g >= 0 and g < #GROUP_LETTERS then return g end
+  if ok and g and g >= 1 and g <= #GROUP_LETTERS then return g end
   return UNASSIGNED_GROUP
 end
 
 local function group_key(group_id)
-  if group_letter(group_id) then return "group_" .. group_letter(group_id) end
+  local letter = group_letter(group_id)
+  if letter then return "group_" .. letter end
   return "group_unassigned"
 end
 
-local function legacy_group_keys(group_id)
-  local keys = {}
-  local n = tonumber(group_id)
-  if n then
-    keys[#keys + 1] = "group_" .. tostring(n)
-    if n >= 0 and n <= 25 then keys[#keys + 1] = "group_" .. string.char(65 + n) end
+-- One-time migration of the older group keys:
+--   * v1.5.0 and earlier: numeric keys group_0..group_6 (raw RackGroup values)
+--   * v1.5.1/v1.5.2: letter keys shifted by one (group_A meant raw 0, group_B raw 1, ...,
+--     group_G/group_unassigned raw 6)
+local function migrate_groups()
+  local data = save_store()
+  if not data then return end
+  if data.groups_version == 2 then return end
+  local groups = type(data.groups) == "table" and data.groups or {}
+  local migrated = {}
+  local function put(key, entry)
+    if type(entry) == "table" and migrated[key] == nil then migrated[key] = entry end
   end
-  return keys
+  for n = 0, #GROUP_LETTERS do
+    local key = "group_" .. tostring(n)
+    if type(groups[key]) == "table" then
+      if n == 0 then put("group_unassigned", groups[key])
+      else put("group_" .. GROUP_LETTERS:sub(n, n), groups[key]) end
+    end
+  end
+  local old_letter = {
+    group_A = "group_unassigned",
+    group_B = "group_A", group_C = "group_B", group_D = "group_C",
+    group_E = "group_D", group_F = "group_E", group_G = "group_F",
+    group_unassigned = "group_F",
+  }
+  for old, target in pairs(old_letter) do
+    if type(groups[old]) == "table" then put(target, groups[old]) end
+  end
+  for k, v in pairs(groups) do
+    if type(v) == "table" and migrated[k] == nil then
+      local numeric = type(k) == "string" and k:match("^group_%d+$") ~= nil
+      if not numeric and old_letter[k] == nil then migrated[k] = v end
+    end
+  end
+  data.groups = migrated
+  data.groups_version = 2
+  debug_log("migrated group settings to the game's A-F/Unassigned mapping")
 end
 
 local function group_override(group_id, create)
+  migrate_groups()
   local data = save_store()
   if not data then return nil end
   if type(data.groups) ~= "table" then
@@ -306,22 +339,11 @@ local function group_override(group_id, create)
     data.groups = {}
   end
   local key = group_key(group_id)
-  local legacy_keys = legacy_group_keys(group_id)
   local entry = data.groups[key]
-  if type(entry) ~= "table" then
-    for _, lk in ipairs(legacy_keys) do
-      if lk ~= key and type(data.groups[lk]) == "table" then entry = data.groups[lk]; break end
-    end
-  end
   if type(entry) ~= "table" then
     if not create then return nil end
     entry = {}
-  end
-  if create and data.groups[key] ~= entry then
     data.groups[key] = entry
-    for _, lk in ipairs(legacy_keys) do
-      if lk ~= key then data.groups[lk] = nil end
-    end
   end
   return entry
 end
@@ -357,22 +379,15 @@ local function set_group_field(group_id, field, value)
   local entry = group_override(group_id, true)
   if not entry then return false end
   entry[field] = value
-  local data = save_store()
-  if data and type(data.groups) == "table" then
-    for _, lk in ipairs(legacy_group_keys(group_id)) do data.groups[lk] = nil end
-    data.groups[group_key(group_id)] = entry
-  end
   debug_log("%s setting %s=%s", group_log_label(group_id), tostring(field), tostring(value))
   return true
 end
 
 local function reset_group(group_id)
+  migrate_groups()
   local data = save_store()
   if not data then return end
-  if type(data.groups) == "table" then
-    data.groups[group_key(group_id)] = nil
-    for _, lk in ipairs(legacy_group_keys(group_id)) do data.groups[lk] = nil end
-  end
+  if type(data.groups) == "table" then data.groups[group_key(group_id)] = nil end
   debug_log("%s settings reset", group_log_label(group_id))
 end
 
@@ -946,7 +961,12 @@ local function hub_group_info(hub)
       present[#present + 1] = g
     end
   end
-  table.sort(present)
+  table.sort(present, function(a, b)
+    local aa = group_letter(a) ~= nil
+    local bb = group_letter(b) ~= nil
+    if aa ~= bb then return aa end
+    return a < b
+  end)
   local out = {}
   for _, g in ipairs(present) do out[#out + 1] = { id = g, count = counts[g] or 0, assigned = group_letter(g) ~= nil } end
   return out
@@ -1531,6 +1551,7 @@ end
 local next_scan = 0
 
 local function scan()
+  migrate_groups()
   if cfg.enabled == false then return end
   if not is_host() then return end
   local waddr = world_addr()
@@ -1812,15 +1833,20 @@ DCT.test("BladeBots: per-group policies and variety cycles", function(check)
   local none = strict_candidates({ { id = 1, role = 0, size = 0 }, { id = 2, role = 0, size = 1 } }, target, true)
   check.equal(#none, 0, "strict policy refuses other roles/sizes")
   check.equal(#strict_candidates(cands, target, false), 4, "non-strict policy keeps all candidates")
-  check.equal(group_letter(0), "A", "RackGroup 0 is group A")
-  check.equal(group_letter(1), "B", "RackGroup 1 is group B")
-  check.equal(group_letter(5), "F", "RackGroup 5 is group F")
-  check.equal(group_letter(6), nil, "RackGroup 6 has no letter")
-  check.equal(group_label(6), "unassigned", "RackGroup 6 is unassigned")
-  check.equal(group_key(2), "group_C", "saved group key uses the game group letter")
-  check.equal(group_key(6), "group_unassigned", "saved unassigned key")
-  check.equal(rack_group_id({ RackGroup = 3 }), 3, "assigned rack group kept")
-  check.equal(rack_group_id({ RackGroup = 5 }), 5, "group F kept")
-  check.equal(rack_group_id({ RackGroup = 6 }), 6, "group 6 normalized to unassigned")
-  check.equal(rack_group_id({ RackGroup = 255 }), 6, "other values normalized to unassigned")
+  check.equal(group_letter(0), nil, "RackGroup 0 has no letter")
+  check.equal(group_letter(1), "A", "RackGroup 1 is group A")
+  check.equal(group_letter(2), "B", "RackGroup 2 is group B")
+  check.equal(group_letter(5), "E", "RackGroup 5 is group E")
+  check.equal(group_letter(6), "F", "RackGroup 6 is group F")
+  check.equal(group_label(0), "unassigned", "RackGroup 0 is unassigned")
+  check.equal(group_key(1), "group_A", "saved group key uses the game group letter")
+  check.equal(group_key(5), "group_E", "group E key")
+  check.equal(group_key(6), "group_F", "group F key")
+  check.equal(group_key(0), "group_unassigned", "saved unassigned key")
+  check.equal(rack_group_id({ RackGroup = 0 }), 0, "raw 0 normalized to unassigned")
+  check.equal(rack_group_id({ RackGroup = 1 }), 1, "assigned rack group A kept")
+  check.equal(rack_group_id({ RackGroup = 5 }), 5, "group E kept")
+  check.equal(rack_group_id({ RackGroup = 6 }), 6, "group F kept")
+  check.equal(rack_group_id({ RackGroup = 7 }), 0, "invalid group normalized to unassigned")
+  check.equal(rack_group_id({ RackGroup = 255 }), 0, "other values normalized to unassigned")
 end)

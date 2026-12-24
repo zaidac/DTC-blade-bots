@@ -59,7 +59,7 @@ Además, si hay un **trabajo de reparación pendiente** en un mainframe del hub 
 
 ### Políticas por grupo de racks (`RackGroup`)
 
-Cada mainframe tiene un `RackGroup`: los valores `0–5` son los grupos `A–F` (0 = `A`, 1 = `B`, ..., 5 = `F`) y cualquier valor `6` o mayor significa **Sin asignar** (`Unassigned`). Los ajustes de grupo se guardan en el save con la letra (`group_A` … `group_F`) o como `group_unassigned`; las claves antiguas numéricas (`group_0`, ..., `group_6`) o `group_G` de versiones previas se migran automáticamente al siguiente cambio. La política del grupo tiene prioridad sobre la política normal del hub para los mainframes de ese grupo (incluido el grupo Sin asignar si se configura):
+Cada mainframe tiene un `RackGroup` que el juego muestra en el selector del rack como `–` (Sin asignar) y letras `A–F`: el valor interno `0` es **Sin asignar** (`–`), `1 = A`, `2 = B`, `3 = C`, `4 = D`, `5 = E` y `6 = F`; valores mayores o inválidos también son **Sin asignar**. Los ajustes de grupo se guardan en el save con la letra (`group_A` … `group_F`) o como `group_unassigned`. Al cargar un save antiguo se migran automáticamente las claves numéricas (`group_0` … `group_6`) y las claves con letra desplazada de v1.5.1/v1.5.2 (`group_A` … `group_G`, `group_unassigned`) al mapeo correcto. La política del grupo tiene prioridad sobre la política normal del hub para los mainframes de ese grupo (incluido el grupo Sin asignar si se configura):
 
 - `Auto` — usa la política normal del hub (mayoría/default).
 - `Fixed role/size` — todos los mainframes del grupo buscan el mismo rol y tamaño configurados en el grupo.
@@ -106,8 +106,8 @@ Al abrir la ventana de un **Bot Hub** en la pestaña **Tasks** aparece una secci
 - **Default role** — `compute` → `inference` → `mining` → `storage`.
 - **Default size** — `S` / `L`.
 - **Use global defaults** — borra los overrides del hub y vuelve a `config.json`.
-- **GROUP POLICIES (este hub)** — sección para configurar políticas por `RackGroup` de los mainframes del hub (el juego tiene los grupos `A–F`, con valores internos `0–5`; el valor `6` o mayor es **Sin asignar**):
-  - **Group** — selector que recorre los grupos de racks presentes en el hub, mostrando la letra del grupo y cuántos mainframes tiene en total (`Group B (10 racks)`); los mainframes sin grupo aparecen como `Unassigned (8 racks)` / `Sin asignar (8 racks)`.
+- **GROUP POLICIES (este hub)** — sección para configurar políticas por `RackGroup` de los mainframes del hub (el juego tiene los grupos `A–F` con valores internos `1–6`; el valor `0` o inválido es **Sin asignar**):
+  - **Group** — selector que recorre los grupos de racks presentes en el hub, mostrando la letra del grupo y cuántos mainframes tiene en total (`Group A (10 racks)`, `Group E (6 racks)`), y mostrando **Sin asignar** al final (`Unassigned (8 racks)` / `Sin asignar (8 racks)`).
   - **Group policy** — `Auto (hub)`, `Fixed role/size`, `Varied roles`, `Varied sizes` o `Varied role + size`.
   - **Default role / Default size** — rol y tamaño base del grupo (activos cuando la política del grupo no es `Auto`).
   - **Reset group** — borra los overrides del grupo.
