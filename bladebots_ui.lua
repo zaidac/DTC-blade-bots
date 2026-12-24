@@ -453,7 +453,7 @@ function M.create(api)
         if m == g.mode then idx = i; break end
       end
       local next_mode = GROUP_MODES[(idx % #GROUP_MODES) + 1]
-      api.set_group(gid, "mode", next_mode)
+      api.set_group(gid, "mode", next_mode, h)
       log_action(h, group_scope_label(gid) .. " policy -> " .. next_mode)
     end)
     local group_role = make_btn(string.format(L("role"), "compute"), function(h)
@@ -466,7 +466,7 @@ function M.create(api)
         if r == g.default_role then idx = i; break end
       end
       local next_role = ROLE_ORDER[(idx % #ROLE_ORDER) + 1]
-      api.set_group(gid, "default_role", next_role)
+      api.set_group(gid, "default_role", next_role, h)
       log_action(h, group_scope_label(gid) .. " default role -> " .. next_role)
     end)
     local group_size = make_btn(string.format(L("size"), "S"), function(h)
@@ -474,7 +474,7 @@ function M.create(api)
       if not gid then return end
       local g = api.get_group(gid, h)
       if g.mode == "auto" then return end
-      api.set_group(gid, "default_size", g.default_size == "S" and "L" or "S")
+      api.set_group(gid, "default_size", g.default_size == "S" and "L" or "S", h)
       log_action(h, group_scope_label(gid) .. " default size -> " .. (g.default_size == "S" and "L" or "S"))
     end)
     local group_reset = make_btn(L("group_reset"), function(h)
@@ -607,6 +607,10 @@ function M.create(api)
       local item = groups[ui.group_idx]
       local gid = item.id
       local g = api.get_group(gid, hub)
+      if g.mode ~= "auto" and (not g.has_role or not g.has_size) and api.ensure_group_defaults then
+        pcall(api.ensure_group_defaults, gid, hub)
+        g = api.get_group(gid, hub)
+      end
       pcall(function() W.group_col:SetVisibility(0) end)
       set_text(W.group_header, W.cache, "group_header", L("group_title"))
       local gletter = group_letter(gid)

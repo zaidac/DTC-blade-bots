@@ -69,7 +69,7 @@ Cada mainframe tiene un `RackGroup` que el juego muestra en el selector del rack
 
 El orden de los racks dentro del grupo es estable: por nombre del mainframe y luego por nombre del actor. Los modos de grupo que no son `Auto` (`Fixed`, `Varied roles`, `Varied sizes`, `Varied role + size`) son **estrictos**: solo instalan un blade cuyo rol y tamaño coincidan exactamente con el tipo asignado al rack. Si no existe ese tipo en el `Magazine` del hub ni en las estanterías, el rack espera (se registra/avisa una vez por rack y bahía) y no se instala ningún blade de otro tipo.
 
-Los botones de rol/tamaño del grupo muestran `(hub)` cuando el valor se hereda del hub en vez de ser un override propio del grupo; `Reset group` elimina todos los overrides del grupo.
+Los botones de rol/tamaño del grupo muestran `(hub)` cuando el valor se hereda del hub en vez de ser un override propio del grupo. Al cambiar por primera vez un grupo de `Auto` a una política no-auto, el mod **materializa** inmediatamente el rol y tamaño efectivos del hub actual como overrides del grupo (sin pisar overrides que ya existieran); si un grupo ya estaba en una política no-auto con valores `(hub)`, se materializan al abrirlo en la UI. Así todos los mainframes del grupo usan el mismo rol/tamaño aunque el grupo tenga racks en varios hubs. `Reset group` elimina todos los overrides del grupo y vuelve a `Auto`.
 
 ## Configuración
 

@@ -18,7 +18,7 @@
 -- Only the host acts, only on mainframes listed in a hub's Targets, and only with blades already in that
 -- hub's Magazine. A pending real blade-failure job in the hub always goes first.
 
-local VERSION = "1.5.3"
+local VERSION = "1.5.4"
 
 local UI = require("bladebots_ui")
 
@@ -375,10 +375,41 @@ local function group_effective(group_id, hub_conf)
   return effective_group(group_override(group_id, false), hub_conf, cfg)
 end
 
-local function set_group_field(group_id, field, value)
+-- Returns the defaults a non-auto group would inherit from the hub, plus which ones are missing.
+local function group_defaults_to_materialize(entry, hub_conf)
+  if type(entry) ~= "table" or not hub_conf then return nil, nil, false, false end
+  local mode = entry.mode
+  if mode == nil or mode == "auto" then return nil, nil, false, false end
+  local role = entry.default_role or hub_conf.default_role
+  local size = entry.default_size or hub_conf.default_size
+  return role, size, entry.default_role == nil, entry.default_size == nil
+end
+
+local function ensure_group_defaults(group_id, hub)
+  if not hub then return false end
+  local okh = pcall(function() return hub.Number end)
+  if not okh then return false end
+  local entry = group_override(group_id, false)
+  if type(entry) ~= "table" then return false end
+  local hs = hub_effective(hub)
+  local role, size, need_role, need_size = group_defaults_to_materialize(entry, hs)
+  if not role and not size then return false end
+  local changed = false
+  if need_role and role then entry.default_role = role; changed = true end
+  if need_size and size then entry.default_size = size; changed = true end
+  if changed then
+    debug_log("%s materialized hub defaults: role=%s size=%s", group_log_label(group_id), tostring(entry.default_role), tostring(entry.default_size))
+  end
+  return changed
+end
+
+local function set_group_field(group_id, field, value, hub)
   local entry = group_override(group_id, true)
   if not entry then return false end
   entry[field] = value
+  if field == "mode" and value ~= "auto" then
+    ensure_group_defaults(group_id, hub)
+  end
   debug_log("%s setting %s=%s", group_log_label(group_id), tostring(field), tostring(value))
   return true
 end
@@ -1592,7 +1623,8 @@ hub_ui = UI.create({
   end,
   group_info = function(hub) return hub_group_info(hub) end,
   get_group = function(group_id, hub) return group_effective(group_id, hub_effective(hub)) end,
-  set_group = function(group_id, field, value) return set_group_field(group_id, field, value) end,
+  set_group = function(group_id, field, value, hub) return set_group_field(group_id, field, value, hub) end,
+  ensure_group_defaults = function(group_id, hub) return ensure_group_defaults(group_id, hub) end,
   reset_group = function(group_id) reset_group(group_id) end,
   is_host = function() return is_host() end,
   hub_label = function(hub) return hub_name(hub) end,
@@ -1849,4 +1881,18 @@ DCT.test("BladeBots: per-group policies and variety cycles", function(check)
   check.equal(rack_group_id({ RackGroup = 6 }), 6, "group F kept")
   check.equal(rack_group_id({ RackGroup = 7 }), 0, "invalid group normalized to unassigned")
   check.equal(rack_group_id({ RackGroup = 255 }), 0, "other values normalized to unassigned")
+  local hubc = { default_role = "storage", default_size = "L" }
+  local r, sz, nr, ns = group_defaults_to_materialize({ mode = "fixed" }, hubc)
+  check.equal(r, "storage", "materializes hub role")
+  check.equal(sz, "L", "materializes hub size")
+  check.equal(nr, true, "role was missing")
+  check.equal(ns, true, "size was missing")
+  local r2, sz2, nr2, ns2 = group_defaults_to_materialize({ mode = "roles", default_role = "mining" }, hubc)
+  check.equal(r2, "mining", "existing role override kept")
+  check.equal(sz2, "L", "missing size inherited")
+  check.equal(nr2, false, "role not missing")
+  check.equal(ns2, true, "size missing")
+  local r3, sz3 = group_defaults_to_materialize({ mode = "auto" }, hubc)
+  check.equal(r3, nil, "auto does not materialize role")
+  check.equal(sz3, nil, "auto does not materialize size")
 end)
