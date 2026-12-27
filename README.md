@@ -1,7 +1,5 @@
 # Blade Bots
 
-> **Migración oficial en curso:** el contenido de la raíz (`main.lua`, `bladebots_ui.lua`, `config.json`) es la versión legacy para el DCT ModKit comunitario (UE4SS). El paquete oficial 1.0.3 y las instrucciones de migración están en [`official/`](official/README.md). El mod viene desactivado por defecto.
-
 Mod de DataCenter Tycoon (DCT ModKit) que hace que los bots de servicio instalen **blades repuestos que ya están guardados en su propio bot hub o en las estanterías** dentro de las **bahías vacías de los mainframes** asignados a ese hub, y que usen blades de las estanterías cuando hace falta un repuesto para una **reparación pendiente**.
 
 No fabrica, encarga ni crea blades: usa el mismo trabajo de cambio de blade (`EDCTRepairJob::BladeSwap`) que el juego ya usa cuando un blade falla, y deja que el bot del hub haga el viaje y la instalación.
@@ -9,10 +7,14 @@ No fabrica, encarga ni crea blades: usa el mismo trabajo de cambio de blade (`ED
 ## Requisitos
 
 - DataCenter Tycoon con **DCT ModKit 0.8.8** (probado con 0.8.8).
-- Partida en single-player o como **host** de co-op. En co-op solo actúa el host.
+- Partida en single-player o como **host** de co-op. En co-op solo actúa el host; co-op con invitados aún no está probado (`coop: testing`).
 - La carpeta del mod debe estar en `DCTMods/BladeBots/` dentro de la instalación del juego.
 
 ## Instalación
+
+Se puede instalar desde [ModRack Launcher](https://github.com/ModworksDCT/DCT-Launcher) (**Get mods > Blade Bots**) o descargar el ZIP de la release y extraerlo en `DataCenter Tycoon/DCTMods/`.
+
+Instalación manual:
 
 Copiar esta carpeta completa dentro de `DataCenter Tycoon/DCTMods/`:
 
@@ -68,8 +70,9 @@ Cada mainframe tiene un `RackGroup` que el juego muestra en el selector del rack
 - `Varied roles` — los mainframes del grupo reciben roles distintos por round-robin (`compute → inference → mining → storage`, empezando por el rol configurado), con el tamaño base del grupo.
 - `Varied sizes` — los mainframes del grupo alternan el tamaño `S/L`, con el rol base del grupo.
 - `Varied role + size` — los mainframes del grupo recorren las 8 combinaciones rol+tamaño, empezando por la combinación configurada, para que cada rack tenga un tipo distinto.
+- `Mixed layout` — todos los mainframes del grupo tienden a una composición mixta de 8 bahías configurable por tipo (por ejemplo `6x L compute + 2x S storage` o `5x S inference + 2x L compute + 1x L storage`). La composición se compara por cantidades de `rol + tamaño`, no por la posición física de la bahía. Primero se rellenan las bahías vacías; cuando no quedan huecos, los blades sobrantes o de otro tipo se sustituyen por los tipos que falten usando el mismo trabajo `BladeSwap`.
 
-El orden de los racks dentro del grupo es estable: por nombre del mainframe y luego por nombre del actor. Los modos de grupo que no son `Auto` (`Fixed`, `Varied roles`, `Varied sizes`, `Varied role + size`) son **estrictos**: solo instalan un blade cuyo rol y tamaño coincidan exactamente con el tipo asignado al rack. Si no existe ese tipo en el `Magazine` del hub ni en las estanterías, el rack espera (se registra/avisa una vez por rack y bahía) y no se instala ningún blade de otro tipo.
+El orden de los racks dentro del grupo es estable: por nombre del mainframe y luego por nombre del actor. Los modos de grupo que no son `Auto` (`Fixed`, `Varied roles`, `Varied sizes`, `Varied role + size`, `Mixed layout`) son **estrictos**: solo instalan un blade cuyo rol y tamaño coincidan exactamente con el tipo asignado o con el tipo que falta en la mezcla. Si no existe ese tipo en el `Magazine` del hub ni en las estanterías, el rack espera (se registra/avisa una vez por rack y bahía) y no se instala ningún blade de otro tipo. En `Mixed layout`, si un tipo falta pero otro de los necesarios sí está disponible, se instala el disponible para ir avanzando. Los blades fuera de la mezcla se conservan mientras haya huecos y se sustituyen cuando el mainframe está lleno. Si una sustitución se cancela durante el staging, el blade anterior se restaura en la bahía.
 
 Los botones de rol/tamaño del grupo muestran `(hub)` cuando el valor se hereda del hub en vez de ser un override propio del grupo. Al cambiar por primera vez un grupo de `Auto` a una política no-auto, el mod **materializa** inmediatamente el rol y tamaño efectivos del hub actual como overrides del grupo (sin pisar overrides que ya existieran); si un grupo ya estaba en una política no-auto con valores `(hub)`, se materializan al abrirlo en la UI. Así todos los mainframes del grupo usan el mismo rol/tamaño aunque el grupo tenga racks en varios hubs. `Reset group` elimina todos los overrides del grupo y vuelve a `Auto`.
 
@@ -97,7 +100,7 @@ Archivo `config.json` (los mismos valores están descritos en `mod.json` para el
 | `notify` | `true` / `false` | `true` | Muestra notificaciones del juego al instalar o si no hay repuesto. |
 | `debug` | `true` / `false` | `false` | Escribe detalles de selección en `UE4SS.log`. |
 
-Los valores inválidos se normalizan a los valores por defecto (`role` y `size`) y `interval` se limita a 1–300. `Ctrl+F7` / `data_reloaded` recarga `config.json` en caliente.
+Los valores inválidos se normalizan a los valores por defecto (`role` y `size`) y `interval` se limita a 1–300. El mod viene **desactivado por defecto**: actívalo en los ajustes del launcher o cambia `enabled` a `true`. `Ctrl+F7` / `data_reloaded` recarga `config.json` en caliente.
 
 ## Interfaz en el Bot Hub (por hub)
 
@@ -110,9 +113,10 @@ Al abrir la ventana de un **Bot Hub** en la pestaña **Tasks** aparece una secci
 - **Use global defaults** — borra los overrides del hub y vuelve a `config.json`.
 - **GROUP POLICIES (este hub)** — sección para configurar políticas por `RackGroup` de los mainframes del hub (el juego tiene los grupos `A–F` con valores internos `1–6`; el valor `0` o inválido es **Sin asignar**):
   - **Group** — selector que recorre los grupos de racks presentes en el hub, mostrando la letra del grupo y cuántos mainframes tiene en total (`Group A (10 racks)`, `Group E (6 racks)`), y mostrando **Sin asignar** al final (`Unassigned (8 racks)` / `Sin asignar (8 racks)`).
-  - **Group policy** — `Auto (hub)`, `Fixed role/size`, `Varied roles`, `Varied sizes` o `Varied role + size`.
+  - **Group policy** — `Auto (hub)`, `Fixed role/size`, `Varied roles`, `Varied sizes`, `Varied role + size` o `Mixed layout`.
   - **Default role / Default size** — rol y tamaño base del grupo (activos cuando la política del grupo no es `Auto`).
-  - **Reset group** — borra los overrides del grupo.
+  - **Mix editor** (solo en `Mixed layout`) — selector de bahía `1/8` (botón `Slot/Bahía`), botones `Role/Rol` y `Size/Tamaño` para el tipo de esa posición, `Reset mix` para volver a 8 bahías del rol/tamaño base y una línea de resumen (`Mix: 6x L compute, 2x S storage`).
+  - **Reset group** — borra los overrides del grupo, incluida la mezcla.
   - Las políticas de grupo se guardan por save (`DCTMods/_saves/BladeBots/<slot>.json`) y se comparten entre hubs si un mismo grupo tiene mainframes en varios hubs.
 - Línea de estado: blades repuesto en el `Magazine` del hub, blades en estanterías, bahías vacías detectadas en sus `Targets` y estado de la tarea del juego.
 - Además se muestra un aviso si el mod está desactivado globalmente o si la tarea **Blade swaps** del propio Bot Hub está apagada en la pestaña **Tasks**.
@@ -125,7 +129,7 @@ El mod también respeta el bit de la tarea **Blade swaps** (`hub.Tasks`, bit 64)
 - Un cambio de blade pendiente es `mainframe.BladeRepair.State.Job = 14` (`BladeSwap`), con `State.Slot` (índice 0-based), `State.BayItem` (`BladeS`/`BladeL`) y `SwapReference` (copia `DCTBlade` del blade retirado/referencia).
 - El juego elige el repuesto del `hub.Magazine` comparando su entrada del registro (`Size`, `Role`, `Blueprint`, `Parts`...) con `SwapReference`. No usa `State.BayItem` para elegir el tamaño.
 - El `SwapReference` se rellena a partir del cambio que el componente de reparación ve en la bahía en su siguiente actualización periódica (medido: hasta ~0,5 s). Por eso el mod pone el descriptor del repuesto elegido en la bahía vacía durante ~1 s (y además comprueba que el reloj del mundo haya avanzado), y después limpia la bahía y pone `State.Job = 14` en la misma operación. Así el juego registra exactamente ese repuesto como `SwapReference` y su propio bot lo recoge e instala.
-- Si durante ese ~1 s aparece un fallo real, el repuesto ya no está en el hub o la bahía cambia, el mod cancela el staging y deja la bahía como estaba.
+- Si durante ese ~1 s aparece un fallo real, el repuesto ya no está en el hub o la bahía cambia, el mod cancela el staging y deja la bahía como estaba (incluido el blade anterior si se estaba sustituyendo una bahía ocupada).
 
 ## Límites y notas de seguridad
 
@@ -140,7 +144,7 @@ El mod también respeta el bit de la tarea **Blade swaps** (`hub.Tasks`, bit 64)
 
 ## Pruebas
 
-El mod registra pruebas dentro del juego para la lógica pura (normalización de configuración, mayoría blueprint/rol, default de mainframe vacío, fallback A, desempates, ajustes por hub, ajustes/ciclos de variedad por grupo, selección estricta de grupo, emparejamiento de estanterías y bit de la tarea Blade swaps). Se ejecutan con la herramienta MCP `run_tests` del ModKit (`DCT.test`).
+El mod registra pruebas dentro del juego para la lógica pura (normalización de configuración, mayoría blueprint/rol, default de mainframe vacío, fallback A, desempates, ajustes por hub, ajustes/ciclos de variedad por grupo, planificación de mezclas mixtas, selección estricta de grupo, emparejamiento de estanterías y bit de la tarea Blade swaps). Se ejecutan con la herramienta MCP `run_tests` del ModKit (`DCT.test`).
 
 Además se validó en la partida de prueba:
 

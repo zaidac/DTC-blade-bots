@@ -18,7 +18,7 @@
 -- Only the host acts, only on mainframes listed in a hub's Targets, and only with blades already in that
 -- hub's Magazine. A pending real blade-failure job in the hub always goes first.
 
-local VERSION = "1.5.5"
+local VERSION = "1.6.0"
 
 local UI = require("bladebots_ui")
 
@@ -39,8 +39,8 @@ local ROLE_CYCLE = { "compute", "inference", "mining", "storage" }
 local SIZES = { S = 0, L = 1 }
 local SIZE_NAMES = { [0] = "S", [1] = "L" }
 local ITEM_NAMES = { [0] = "BladeS", [1] = "BladeL" }
-local GROUP_MODES = { "auto", "fixed", "roles", "sizes", "both" }
-local GROUP_MODE_SET = { auto = true, fixed = true, roles = true, sizes = true, both = true }
+local GROUP_MODES = { "auto", "fixed", "roles", "sizes", "both", "mixed" }
+local GROUP_MODE_SET = { auto = true, fixed = true, roles = true, sizes = true, both = true, mixed = true }
 local GROUP_LETTERS = "ABCDEF" -- RackGroup 1..6 = A..F; RackGroup 0 (and other values) = Unassigned
 local UNASSIGNED_GROUP = 0
 
@@ -61,12 +61,14 @@ local TEXT = {
     installed = "BladeBots: %s installed in %s (bay %d)",
     no_blades = "BladeBots: no spare blade in %s or its shelves for %s",
     no_group_blade = "BladeBots: waiting for %s %s blade for %s (%s, bay %d)",
+    no_mix_blade = "BladeBots: waiting for %s for %s (%s mix)",
     timeout = "BladeBots: blade job for %s did not finish in time; leaving it to the game",
   },
   es = {
     installed = "BladeBots: %s instalado en %s (bahía %d)",
     no_blades = "BladeBots: no hay blade repuesto en %s ni en sus estanterías para %s",
     no_group_blade = "BladeBots: esperando blade %s %s para %s (%s, bahía %d)",
+    no_mix_blade = "BladeBots: esperando %s para %s (mezcla de %s)",
     timeout = "BladeBots: el trabajo de blade para %s no terminó a tiempo; se deja al juego",
   },
 }
@@ -348,6 +350,35 @@ local function group_override(group_id, create)
   return entry
 end
 
+-- A mixed group layout has one (role, size) entry per mainframe bay (always 8). The order of the
+-- entries is the order in which missing types are requested; the final composition is count-based.
+local function normalize_mix(raw_layout, fallback_role, fallback_size)
+  fallback_role = tostring(fallback_role or DEFAULTS.default_role):lower()
+  if not ROLES[fallback_role] then fallback_role = DEFAULTS.default_role end
+  fallback_size = tostring(fallback_size or DEFAULTS.default_size):upper()
+  if not SIZES[fallback_size] then fallback_size = DEFAULTS.default_size end
+  local out = {}
+  for i = 1, BLADE_BAY_COUNT do
+    local e = type(raw_layout) == "table" and raw_layout[i] or nil
+    local role, size
+    if type(e) == "table" then
+      role, size = e.role or e[1], e.size or e[2]
+    elseif type(e) == "string" then
+      role, size = e:match("^([^:]+):(.+)$")
+    end
+    role = tostring(role or fallback_role):lower()
+    if not ROLES[role] then role = fallback_role end
+    size = tostring(size or fallback_size):upper()
+    if not SIZES[size] then size = fallback_size end
+    out[i] = { role = role, size = size }
+  end
+  return out
+end
+
+local function default_mix(role, size)
+  return normalize_mix(nil, role, size)
+end
+
 local function effective_group(raw, hub_conf, conf)
   raw = type(raw) == "table" and raw or {}
   conf = conf or cfg
@@ -365,9 +396,11 @@ local function effective_group(raw, hub_conf, conf)
     mode = mode,
     default_role = role,
     default_size = size,
+    layout = normalize_mix(raw.layout, role, size),
     has_mode = raw.mode ~= nil,
     has_role = raw.default_role ~= nil,
     has_size = raw.default_size ~= nil,
+    has_layout = raw.layout ~= nil,
   }
 end
 
@@ -397,6 +430,12 @@ local function ensure_group_defaults(group_id, hub)
   local changed = false
   if need_role and role then entry.default_role = role; changed = true end
   if need_size and size then entry.default_size = size; changed = true end
+  if entry.mode == "mixed" and type(entry.layout) ~= "table" then
+    local mix_role = entry.default_role or role or hs.default_role
+    local mix_size = entry.default_size or size or hs.default_size
+    entry.layout = default_mix(mix_role, mix_size)
+    changed = true
+  end
   if changed then
     debug_log("%s materialized hub defaults: role=%s size=%s", group_log_label(group_id), tostring(entry.default_role), tostring(entry.default_size))
   end
@@ -411,6 +450,42 @@ local function set_group_field(group_id, field, value, hub)
     ensure_group_defaults(group_id, hub)
   end
   debug_log("%s setting %s=%s", group_log_label(group_id), tostring(field), tostring(value))
+  return true
+end
+
+local function set_group_mix_slot(group_id, idx, field, value, hub)
+  local entry = group_override(group_id, true)
+  if not entry then return false end
+  if entry.mode ~= "mixed" then return false end
+  ensure_group_defaults(group_id, hub)
+  idx = math.floor(tonumber(idx) or 0)
+  if idx < 1 or idx > BLADE_BAY_COUNT then return false end
+  local hs = hub and hub_effective(hub) or { default_role = cfg.default_role, default_size = cfg.default_size }
+  local layout = normalize_mix(entry.layout, entry.default_role or hs.default_role, entry.default_size or hs.default_size)
+  local slot = layout[idx]
+  if field == "role" then
+    value = tostring(value or ""):lower()
+    if not ROLES[value] then return false end
+    slot.role = value
+  elseif field == "size" then
+    value = tostring(value or ""):upper()
+    if not SIZES[value] then return false end
+    slot.size = value
+  else
+    return false
+  end
+  layout[idx] = slot
+  entry.layout = layout
+  debug_log("%s mix slot %d %s=%s", group_log_label(group_id), idx, tostring(field), tostring(value))
+  return true
+end
+
+local function reset_group_mix(group_id, hub)
+  local entry = group_override(group_id, true)
+  if not entry then return false end
+  local hs = hub and hub_effective(hub) or { default_role = cfg.default_role, default_size = cfg.default_size }
+  entry.layout = default_mix(entry.default_role or hs.default_role, entry.default_size or hs.default_size)
+  debug_log("%s mix reset", group_log_label(group_id))
   return true
 end
 
@@ -635,7 +710,7 @@ end
 local function group_target_for_rack(mf, hs)
   local gid = rack_group_id(mf)
   local g = group_effective(gid, hs)
-  if g.mode == "auto" then return nil, nil, gid, g end
+  if g.mode == "auto" or g.mode == "mixed" then return nil, nil, gid, g end
   local idx = 1
   if g.mode == "roles" or g.mode == "sizes" or g.mode == "both" then
     idx = group_rack_index(mf, gid)
@@ -646,6 +721,81 @@ local function group_target_for_rack(mf, hs)
   target.source = "group_" .. g.mode
   local fallback = { default_role = g.default_role, default_size = g.default_size }
   return target, fallback, gid, g
+end
+
+-- Mixed group layout planning ----------------------------------------------------------------------
+-- Desired counts come from the 8-slot layout; existing blades count by role+size regardless of their
+-- physical bay. Empty bays are filled first. When there is no empty bay, an overrepresented blade
+-- (more copies than the layout wants) is swapped for the missing type.
+
+local function plan_mixed_bays(layout, bays)
+  layout = type(layout) == "table" and layout or {}
+  bays = type(bays) == "table" and bays or {}
+  local desired, order = {}, {}
+  for i = 1, BLADE_BAY_COUNT do
+    local e = layout[i] or {}
+    local role = tostring(e.role or DEFAULTS.default_role):lower()
+    if not ROLES[role] then role = DEFAULTS.default_role end
+    local size = tostring(e.size or DEFAULTS.default_size):upper()
+    if not SIZES[size] then size = DEFAULTS.default_size end
+    local key = role .. ":" .. size
+    if not desired[key] then
+      desired[key] = { role = role, size = size, count = 0 }
+      order[#order + 1] = key
+    end
+    desired[key].count = desired[key].count + 1
+  end
+
+  local existing = {}
+  local empty_bay = nil
+  for i = 1, BLADE_BAY_COUNT do
+    local b = bays[i]
+    if b == nil then
+      if not empty_bay then empty_bay = i end
+    elseif b.key then
+      existing[b.key] = (existing[b.key] or 0) + 1
+    end
+  end
+
+  local missing = {}
+  for _, key in ipairs(order) do
+    local want = desired[key]
+    local have = existing[key] or 0
+    if have < want.count then
+      missing[#missing + 1] = {
+        key = key, role = want.role, size = want.size, count = want.count - have,
+      }
+    end
+  end
+  if #missing == 0 then return nil end
+
+  local victim_bay = nil
+  for i = 1, BLADE_BAY_COUNT do
+    local b = bays[i]
+    if b and b.key then
+      local want = desired[b.key] and desired[b.key].count or 0
+      local have = existing[b.key] or 0
+      if have > want then
+        victim_bay = i
+        break
+      end
+    end
+  end
+
+  return {
+    missing = missing,
+    empty_bay = empty_bay,
+    victim_bay = victim_bay,
+    first_bay = empty_bay or victim_bay,
+  }
+end
+
+local function describe_missing(missing)
+  local parts = {}
+  for _, m in ipairs(missing or {}) do
+    parts[#parts + 1] = string.format("%dx %s %s", m.count, m.size, m.role)
+  end
+  return table.concat(parts, ", ")
 end
 
 -- World reading ------------------------------------------------------------------------------------
@@ -947,6 +1097,38 @@ local function read_rack_profile(mf, registry_map, conf)
   return majority_profile(infos, conf or cfg), n
 end
 
+-- Reads each bay as a blade type entry (nil = empty, { unknown = true } = occupied but not in the
+-- registry map). Trailing slots up to 8 are implicit empty bays.
+local function read_rack_bays(mf, registry_map)
+  local bays_raw
+  local ok = pcall(function() bays_raw = mf.BladeRepair.Stock.Bays end)
+  if not ok or not bays_raw then return {} end
+  local n = array_len(bays_raw)
+  local bays = {}
+  for i = 1, math.min(n, BLADE_BAY_COUNT) do
+    local oke, entry = pcall(function()
+      local e = bays_raw[i]
+      local item = text_of(e.Item)
+      local count = tonumber(e.Count) or 0
+      local inst = tonumber(e.Instance) or 0
+      if item == nil or item == "None" or count <= 0 or inst <= 0 then return nil end
+      local info = registry_map and registry_map[inst]
+      if not info then return { unknown = true, instance = inst } end
+      local role_name = ROLE_NAMES[info.role]
+      local size_name = SIZE_NAMES[info.size]
+      if not role_name or not size_name then return { unknown = true, instance = inst } end
+      return {
+        role = info.role, size = info.size,
+        role_name = role_name, size_name = size_name,
+        key = role_name .. ":" .. size_name,
+        instance = inst,
+      }
+    end)
+    if oke and entry then bays[i] = entry end
+  end
+  return bays
+end
+
 local function is_mainframe(o)
   if not DCT.valid(o) then return false end
   local ok, br = pcall(function() return o.BladeRepair end)
@@ -1220,7 +1402,9 @@ local function abort_staged(haddr, clear_bay)
       if bay and text_of(bay.Item) == rec.blade_item
         and (tonumber(bay.Instance) or 0) == rec.blade_id
         and (tonumber(bay.State) or 0) == 0 then
-        set_bay(rec.rack_ref, rec.bay_idx, "None", 0, 0, 0)
+        set_bay(rec.rack_ref, rec.bay_idx,
+          rec.old_item or "None", rec.old_instance or 0,
+          rec.old_state or 0, rec.old_count or 0)
       end
     end)
   end
@@ -1357,6 +1541,20 @@ local function stage_job(hub, haddr, mf, maddr, bay_idx, cand, target, rank, wad
     DCT.warn("could not prepare bay %d in %s: %s", bay_idx, rack_name(mf), tostring(info))
     return
   end
+
+  -- Remember what was in the bay: for a replacement it is an existing blade, restored on abort.
+  local old_item, old_instance, old_state, old_count = "None", 0, 0, 0
+  pcall(function()
+    local bay = get_bay(mf, bay_idx)
+    if bay then
+      local item = text_of(bay.Item)
+      if item and item ~= "None" then old_item = item end
+      old_instance = tonumber(bay.Instance) or 0
+      old_state = tonumber(bay.State) or 0
+      old_count = tonumber(bay.Count) or 0
+    end
+  end)
+
   local ok, err = pcall(function()
     set_bay(mf, bay_idx, cand.item, cand.id, 0, 1)
   end)
@@ -1364,7 +1562,9 @@ local function stage_job(hub, haddr, mf, maddr, bay_idx, cand, target, rank, wad
     DCT.warn("could not stage spare #%d in %s: %s", cand.id, rack_name(mf), tostring(err))
     pcall(function()
       local bay = get_bay(mf, bay_idx)
-      if bay and (tonumber(bay.Instance) or 0) == cand.id then set_bay(mf, bay_idx, "None", 0, 0, 0) end
+      if bay and (tonumber(bay.Instance) or 0) == cand.id then
+        set_bay(mf, bay_idx, old_item, old_instance, old_state, old_count)
+      end
     end)
     return
   end
@@ -1383,6 +1583,10 @@ local function stage_job(hub, haddr, mf, maddr, bay_idx, cand, target, rank, wad
     slot = bay_idx - 1,
     blade_id = cand.id,
     blade_item = cand.item,
+    old_item = old_item,
+    old_instance = old_instance,
+    old_state = old_state,
+    old_count = old_count,
     blade_size = cand.size,
     blade_role = cand.role,
     blade_size_name = cand.size_name,
@@ -1472,6 +1676,26 @@ local function update_runtime(waddr)
   end
 end
 
+local function stage_chosen_blade(hub, haddr, mf, maddr, bay_idx, chosen, target, rank, waddr)
+  local can_stage = true
+  if chosen.source == "shelf" then
+    local ok, err = move_shelf_blade_to_hub(hub, chosen)
+    if ok then
+      DCT.log("BladeBots: moved %s (#%d) from shelf to %s for %s",
+        describe_blade(chosen.size_name, chosen.role_name, chosen.blueprint),
+        chosen.id, hub_name(hub), rack_name(mf))
+      chosen.source = "hub"
+    else
+      DCT.warn("could not move shelf blade #%d to %s: %s", chosen.id, hub_name(hub), tostring(err))
+      can_stage = false
+    end
+  end
+  if can_stage then
+    stage_job(hub, haddr, mf, maddr, bay_idx, chosen, target, rank, waddr)
+  end
+  return can_stage
+end
+
 local function process_hub(hub, haddr, registry_map, waddr)
   if runtime.hubs[haddr] then return end
   local hs = hub_effective(hub)
@@ -1500,77 +1724,127 @@ local function process_hub(hub, haddr, registry_map, waddr)
   for _, mf in ipairs(mfs) do
     local maddr = addr_of(mf)
     if maddr and not runtime.claims[maddr] then
-      local bay_idx = first_empty_bay(mf)
-      if bay_idx then
-        local profile = read_rack_profile(mf, registry_map, hs)
-        local group_target, group_conf, gid, gcfg = group_target_for_rack(mf, hs)
-        local target, choose_conf
-        if group_target then
-          target, choose_conf = group_target, group_conf
-        else
-          target = make_target(hs.policy == "default" and nil or profile, hs)
-          choose_conf = hs
-        end
-        local candidates = read_hub_blades(hub, registry_map)
-        for _, c in ipairs(read_shelf_blades(registry_map)) do candidates[#candidates + 1] = c end
-        if #candidates == 0 then
-          local key = maddr .. ":" .. bay_idx
-          if not runtime.warned[key] then
-            runtime.warned[key] = true
-            DCT.log("BladeBots: no spare blade in %s or its shelves for %s (bay %d)",
-              hub_name(hub), rack_name(mf), bay_idx)
-            local t = T()
-            pcall(toast, string.format(t.no_blades, hub_name(hub), rack_name(mf)), "warning")
+      local gid_cur = rack_group_id(mf)
+      local gcfg_cur = group_effective(gid_cur, hs)
+      if gcfg_cur.mode == "mixed" then
+        local mix_plan = plan_mixed_bays(gcfg_cur.layout, read_rack_bays(mf, registry_map))
+        if mix_plan and mix_plan.first_bay then
+          local bay_idx = mix_plan.first_bay
+          local candidates = read_hub_blades(hub, registry_map)
+          for _, c in ipairs(read_shelf_blades(registry_map)) do candidates[#candidates + 1] = c end
+          if #candidates == 0 then
+            local key = maddr .. ":" .. bay_idx
+            if not runtime.warned[key] then
+              runtime.warned[key] = true
+              DCT.log("BladeBots: no spare blade in %s or its shelves for %s (bay %d)",
+                hub_name(hub), rack_name(mf), bay_idx)
+              local t = T()
+              pcall(toast, string.format(t.no_blades, hub_name(hub), rack_name(mf)), "warning")
+            end
+            return
           end
-          return
-        else
-          local strict = group_target ~= nil or hs.policy == "default"
-          local pool = strict_candidates(candidates, target, strict)
-          if #pool == 0 then
-            local size_name = SIZE_NAMES[target.size] or tostring(target.size)
-            local role_name = ROLE_NAMES[target.role] or tostring(target.role)
-            local scope_txt = group_target and group_log_label(gid) or "hub default"
-            local key = string.format("%s:%d:strict:%s:%s", maddr, bay_idx, role_name, size_name)
+
+          local chosen, chosen_missing, target, rank = nil, nil, nil, nil
+          local choose_conf = { default_role = gcfg_cur.default_role, default_size = gcfg_cur.default_size }
+          for _, missing in ipairs(mix_plan.missing) do
+            local mt = {
+              role = ROLES[missing.role], size = SIZES[missing.size],
+              blueprint = nil, source = "group_mixed", total = BLADE_BAY_COUNT,
+            }
+            local pool = strict_candidates(candidates, mt, true)
+            if #pool > 0 then
+              local cand, cand_rank = choose_blade(pool, mt, choose_conf)
+              if cand then
+                chosen, chosen_missing, target, rank = cand, missing, mt, cand_rank
+                break
+              end
+            end
+          end
+
+          if chosen then
+            local missing_txt = describe_missing(mix_plan.missing)
+            local profile_desc = string.format("%s/mixed -> %s %s (missing: %s)",
+              group_log_label(gid_cur), chosen_missing.size, chosen_missing.role, missing_txt)
+            debug_log("%s bay %d: profile=%s chosen=%s (#%d) rank=%d candidates=%d strict=true replace=%s",
+              rack_name(mf), bay_idx, profile_desc,
+              describe_blade(chosen.size_name, chosen.role_name, chosen.blueprint),
+              chosen.id, rank, #candidates, tostring(mix_plan.empty_bay == nil))
+            stage_chosen_blade(hub, haddr, mf, maddr, bay_idx, chosen, target, rank, waddr)
+            return -- at most one new job per hub per scan
+          else
+            local missing_txt = describe_missing(mix_plan.missing)
+            local key = string.format("%s:mix:%s", maddr, missing_txt)
             if not runtime.warned[key] then
               runtime.warned[key] = true
               local wait_text = string.format(
-                "BladeBots: waiting for %s %s blade for %s (%s, bay %d)",
-                size_name, role_name, rack_name(mf), scope_txt, bay_idx)
+                "BladeBots: waiting for %s for %s (%s mix)",
+                missing_txt, rack_name(mf), group_log_label(gid_cur))
               DCT.log(wait_text)
               local t = T()
-              local msg = string.format(t.no_group_blade or t.no_blades,
-                size_name, role_name, rack_name(mf), scope_txt, bay_idx)
+              local msg = string.format(t.no_mix_blade or "BladeBots: waiting for %s for %s (%s mix)",
+                missing_txt, rack_name(mf), group_log_label(gid_cur))
               pcall(toast, msg, "warning")
             end
+          end
+        end
+      else
+        local bay_idx = first_empty_bay(mf)
+        if bay_idx then
+          local profile = read_rack_profile(mf, registry_map, hs)
+          local group_target, group_conf, gid, gcfg = group_target_for_rack(mf, hs)
+          local target, choose_conf
+          if group_target then
+            target, choose_conf = group_target, group_conf
           else
-            local chosen, rank = choose_blade(pool, target, choose_conf)
-            if chosen then
-              local profile_desc = profile and describe_blade(SIZE_NAMES[profile.size], ROLE_NAMES[profile.role], profile.blueprint) or "empty"
-              if hs.policy == "default" then profile_desc = "default only" end
-              if group_target then
-                profile_desc = string.format("%s/%s -> %s %s", group_log_label(gid), tostring(gcfg and gcfg.mode),
-                  tostring(ROLE_NAMES[target.role]), tostring(SIZE_NAMES[target.size]))
+            target = make_target(hs.policy == "default" and nil or profile, hs)
+            choose_conf = hs
+          end
+          local candidates = read_hub_blades(hub, registry_map)
+          for _, c in ipairs(read_shelf_blades(registry_map)) do candidates[#candidates + 1] = c end
+          if #candidates == 0 then
+            local key = maddr .. ":" .. bay_idx
+            if not runtime.warned[key] then
+              runtime.warned[key] = true
+              DCT.log("BladeBots: no spare blade in %s or its shelves for %s (bay %d)",
+                hub_name(hub), rack_name(mf), bay_idx)
+              local t = T()
+              pcall(toast, string.format(t.no_blades, hub_name(hub), rack_name(mf)), "warning")
+            end
+            return
+          else
+            local strict = group_target ~= nil or hs.policy == "default"
+            local pool = strict_candidates(candidates, target, strict)
+            if #pool == 0 then
+              local size_name = SIZE_NAMES[target.size] or tostring(target.size)
+              local role_name = ROLE_NAMES[target.role] or tostring(target.role)
+              local scope_txt = group_target and group_log_label(gid) or "hub default"
+              local key = string.format("%s:%d:strict:%s:%s", maddr, bay_idx, role_name, size_name)
+              if not runtime.warned[key] then
+                runtime.warned[key] = true
+                local wait_text = string.format(
+                  "BladeBots: waiting for %s %s blade for %s (%s, bay %d)",
+                  size_name, role_name, rack_name(mf), scope_txt, bay_idx)
+                DCT.log(wait_text)
+                local t = T()
+                local msg = string.format(t.no_group_blade or t.no_blades,
+                  size_name, role_name, rack_name(mf), scope_txt, bay_idx)
+                pcall(toast, msg, "warning")
               end
-              debug_log("%s bay %d: profile=%s chosen=%s (#%d) rank=%d candidates=%d strict=%s",
-                rack_name(mf), bay_idx, profile_desc,
-                describe_blade(chosen.size_name, chosen.role_name, chosen.blueprint), chosen.id, rank, #candidates, tostring(strict))
-              local can_stage = true
-              if chosen.source == "shelf" then
-                local ok, err = move_shelf_blade_to_hub(hub, chosen)
-                if ok then
-                  DCT.log("BladeBots: moved %s (#%d) from shelf to %s for %s",
-                    describe_blade(chosen.size_name, chosen.role_name, chosen.blueprint),
-                    chosen.id, hub_name(hub), rack_name(mf))
-                  chosen.source = "hub"
-                else
-                  DCT.warn("could not move shelf blade #%d to %s: %s", chosen.id, hub_name(hub), tostring(err))
-                  can_stage = false
+            else
+              local chosen, rank = choose_blade(pool, target, choose_conf)
+              if chosen then
+                local profile_desc = profile and describe_blade(SIZE_NAMES[profile.size], ROLE_NAMES[profile.role], profile.blueprint) or "empty"
+                if hs.policy == "default" then profile_desc = "default only" end
+                if group_target then
+                  profile_desc = string.format("%s/%s -> %s %s", group_log_label(gid), tostring(gcfg and gcfg.mode),
+                    tostring(ROLE_NAMES[target.role]), tostring(SIZE_NAMES[target.size]))
                 end
+                debug_log("%s bay %d: profile=%s chosen=%s (#%d) rank=%d candidates=%d strict=%s",
+                  rack_name(mf), bay_idx, profile_desc,
+                  describe_blade(chosen.size_name, chosen.role_name, chosen.blueprint), chosen.id, rank, #candidates, tostring(strict))
+                stage_chosen_blade(hub, haddr, mf, maddr, bay_idx, chosen, target, rank, waddr)
+                return -- at most one new job per hub per scan
               end
-              if can_stage then
-                stage_job(hub, haddr, mf, maddr, bay_idx, chosen, target, rank, waddr)
-              end
-              return -- at most one new job per hub per scan
             end
           end
         end
@@ -1624,6 +1898,8 @@ hub_ui = UI.create({
   group_info = function(hub) return hub_group_info(hub) end,
   get_group = function(group_id, hub) return group_effective(group_id, hub_effective(hub)) end,
   set_group = function(group_id, field, value, hub) return set_group_field(group_id, field, value, hub) end,
+  set_group_mix_slot = function(group_id, idx, field, value, hub) return set_group_mix_slot(group_id, idx, field, value, hub) end,
+  reset_group_mix = function(group_id, hub) return reset_group_mix(group_id, hub) end,
   ensure_group_defaults = function(group_id, hub) return ensure_group_defaults(group_id, hub) end,
   reset_group = function(group_id) reset_group(group_id) end,
   is_host = function() return is_host() end,
@@ -1896,4 +2172,93 @@ DCT.test("BladeBots: per-group policies and variety cycles", function(check)
   local r3, sz3 = group_defaults_to_materialize({ mode = "auto" }, hubc)
   check.equal(r3, nil, "auto does not materialize role")
   check.equal(sz3, nil, "auto does not materialize size")
+end)
+
+DCT.test("BladeBots: mixed group layout planning", function(check)
+  local function layout_of(specs)
+    local out = {}
+    for _, spec in ipairs(specs) do
+      for _ = 1, spec[3] do out[#out + 1] = { role = spec[1], size = spec[2] } end
+    end
+    return normalize_mix(out, "compute", "S")
+  end
+  local function bay(role, size)
+    return { role = ROLES[role], size = SIZES[size], role_name = role, size_name = size, key = role .. ":" .. size }
+  end
+  local function bays_of(specs)
+    local out = {}
+    for i, spec in ipairs(specs) do
+      local tag = type(spec) == "table" and spec[1] or spec
+      if tag == "empty" then out[i] = nil
+      elseif tag == "unknown" then out[i] = { unknown = true }
+      else out[i] = bay(spec[1], spec[2]) end
+    end
+    return out
+  end
+
+  local defaults = normalize_mix(nil, "mining", "S")
+  check.equal(#defaults, 8, "layout always has 8 slots")
+  check.equal(defaults[1].role, "mining", "missing layout inherits role")
+  check.equal(defaults[8].size, "S", "missing layout inherits size")
+
+  local mix = layout_of({ { "compute", "L", 6 }, { "storage", "S", 2 } })
+  local g = effective_group({ mode = "mixed", layout = mix }, { default_role = "mining", default_size = "S" }, normalize(DEFAULTS))
+  check.equal(g.mode, "mixed", "mixed group mode kept")
+  check.equal(g.layout[6].role, "compute", "layout slot kept")
+  check.equal(g.layout[7].role, "storage", "layout storage slot kept")
+  check.equal(g.has_layout, true, "saved layout flagged")
+
+  local full_same = bays_of({
+    { "compute", "L" }, { "compute", "L" }, { "compute", "L" }, { "compute", "L" },
+    { "compute", "L" }, { "compute", "L" }, { "storage", "S" }, { "storage", "S" },
+  })
+  check.equal(plan_mixed_bays(mix, full_same), nil, "exact composition needs no work")
+
+  local positional = bays_of({
+    { "storage", "S" }, { "compute", "L" }, { "storage", "S" }, { "compute", "L" },
+    { "compute", "L" }, { "compute", "L" }, { "compute", "L" }, { "compute", "L" },
+  })
+  check.equal(plan_mixed_bays(mix, positional), nil, "composition counts ignore physical bay order")
+
+  local partial = bays_of({
+    { "compute", "L" }, { "compute", "L" }, { "compute", "L" }, { "compute", "L" },
+    "empty", "empty", "empty", "empty",
+  })
+  local p = plan_mixed_bays(mix, partial)
+  check.equal(p and p.empty_bay, 5, "first empty bay selected")
+  check.equal(p and p.victim_bay, nil, "no blade replaced while empty bays exist")
+  check.equal(p and #p.missing, 2, "two types missing")
+  check.equal(p and p.missing[1].role, "compute", "layout order keeps compute first")
+  check.equal(p and p.missing[1].count, 2, "missing compute count")
+  check.equal(p and p.missing[2].role, "storage", "storage second")
+  check.equal(p and p.missing[2].count, 2, "missing storage count")
+
+  local wrong = bays_of({
+    { "compute", "L" }, { "compute", "L" }, { "compute", "L" }, { "compute", "L" },
+    { "compute", "L" }, { "compute", "L" }, { "storage", "S" }, { "storage", "S" },
+  })
+  local pw = plan_mixed_bays(layout_of({ { "compute", "L", 6 }, { "storage", "L", 2 } }), wrong)
+  check.equal(pw and pw.victim_bay, 7, "first overrepresented blade becomes replacement victim")
+  check.equal(pw and pw.empty_bay, nil, "full rack has no empty bay")
+  check.equal(pw and pw.missing[1].role, "storage", "missing target role")
+  check.equal(pw and pw.missing[1].size, "L", "missing target size")
+
+  local mixed_wrong = bays_of({
+    { "compute", "L" }, { "compute", "L" }, { "compute", "L" }, { "compute", "L" },
+    { "compute", "L" }, { "inference", "S" }, "empty", "empty",
+  })
+  local pm = plan_mixed_bays(mix, mixed_wrong)
+  check.equal(pm and pm.empty_bay, 7, "empty bay preferred before replacing")
+  check.equal(pm and pm.victim_bay, 6, "wrong blade flagged as future replacement")
+  check.equal(pm and pm.missing[1].count, 1, "only one compute missing")
+  check.equal(pm and pm.missing[2].count, 2, "two storage missing")
+
+  local unknown = bays_of({
+    { "compute", "L" }, { "compute", "L" }, { "compute", "L" }, { "compute", "L" },
+    { "compute", "L" }, { "compute", "L" }, { "compute", "L" }, "unknown",
+  })
+  local pu = plan_mixed_bays(layout_of({ { "compute", "L", 8 } }), unknown)
+  check.equal(pu and pu.missing[1].count, 1, "unknown blade does not count as target")
+  check.equal(pu and pu.victim_bay, nil, "unknown blade is not replaced")
+  check.equal(pu and pu.first_bay, nil, "no safe bay for the missing blade")
 end)

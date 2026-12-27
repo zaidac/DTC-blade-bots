@@ -35,6 +35,12 @@ local STR = {
     group_mode_roles = "Group policy: Varied roles",
     group_mode_sizes = "Group policy: Varied sizes",
     group_mode_both = "Group policy: Varied role + size",
+    group_mode_mixed = "Group policy: Mixed layout",
+    mix_slot = "Slot %d/%d: %s %s",
+    mix_role = "Role: %s",
+    mix_size = "Size: %s",
+    mix_summary = "Mix: %s",
+    mix_reset = "Reset mix",
     group_reset = "Reset group",
     inherited = "(hub)",
     on = "on",
@@ -60,6 +66,12 @@ local STR = {
     group_mode_roles = "Política grupo: Roles variados",
     group_mode_sizes = "Política grupo: Tamaños variados",
     group_mode_both = "Política grupo: Rol + tamaño variados",
+    group_mode_mixed = "Política grupo: Mezcla personalizada",
+    mix_slot = "Bahía %d/%d: %s %s",
+    mix_role = "Rol: %s",
+    mix_size = "Tamaño: %s",
+    mix_summary = "Mezcla: %s",
+    mix_reset = "Resetear mezcla",
     group_reset = "Resetear grupo",
     inherited = "(hub)",
     on = "activada",
@@ -70,10 +82,10 @@ local STR = {
 }
 
 local ROLE_ORDER = { "compute", "inference", "mining", "storage" }
-local GROUP_MODES = { "auto", "fixed", "roles", "sizes", "both" }
+local GROUP_MODES = { "auto", "fixed", "roles", "sizes", "both", "mixed" }
 local GROUP_MODE_KEY = {
   auto = "group_mode_auto", fixed = "group_mode_fixed", roles = "group_mode_roles",
-  sizes = "group_mode_sizes", both = "group_mode_both",
+  sizes = "group_mode_sizes", both = "group_mode_both", mixed = "group_mode_mixed",
 }
 local GROUP_LETTERS = "ABCDEF"
 local function group_letter(group_id)
@@ -100,6 +112,7 @@ function M.create(api)
     status_at = 0,
     groups = nil,
     group_idx = 1,
+    mix_idx = 1,
   }
 
   local bot_hub_class = nil
@@ -484,9 +497,58 @@ function M.create(api)
       log_action(h, group_scope_label(gid) .. " reset")
     end)
 
+    local mix_col = new_widget("VerticalBox", tree)
+    local function selected_mix_slot(g)
+      local idx = math.max(1, math.min(8, tonumber(ui.mix_idx) or 1))
+      local e = type(g.layout) == "table" and g.layout[idx] or nil
+      return idx, (e and e.role) or g.default_role, (e and e.size) or g.default_size
+    end
+    local mix_slot = make_btn(L("mix_slot"), function(h)
+      ui.mix_idx = ((tonumber(ui.mix_idx) or 1) % 8) + 1
+    end)
+    local mix_role = make_btn(L("mix_role"), function(h)
+      local gid = group_id_for(h)
+      if not gid then return end
+      local g = api.get_group(gid, h)
+      if g.mode ~= "mixed" then return end
+      local idx, role = selected_mix_slot(g)
+      local ri = 1
+      for i, r in ipairs(ROLE_ORDER) do if r == role then ri = i; break end end
+      local next_role = ROLE_ORDER[(ri % #ROLE_ORDER) + 1]
+      api.set_group_mix_slot(gid, idx, "role", next_role, h)
+      log_action(h, group_scope_label(gid) .. " mix slot " .. idx .. " role -> " .. next_role)
+    end)
+    local mix_size = make_btn(L("mix_size"), function(h)
+      local gid = group_id_for(h)
+      if not gid then return end
+      local g = api.get_group(gid, h)
+      if g.mode ~= "mixed" then return end
+      local idx, _, size_now = selected_mix_slot(g)
+      local next_size = size_now == "S" and "L" or "S"
+      api.set_group_mix_slot(gid, idx, "size", next_size, h)
+      log_action(h, group_scope_label(gid) .. " mix slot " .. idx .. " size -> " .. next_size)
+    end)
+    local mix_reset = make_btn(L("mix_reset"), function(h)
+      local gid = group_id_for(h)
+      if not gid then return end
+      api.reset_group_mix(gid, h)
+      log_action(h, group_scope_label(gid) .. " mix reset")
+    end)
+    local mix_summary = DCT.ui.text(tree, "", caption, style.TextSubtle or style.Text, "Regular")
+    local function mix_add(child, bottom)
+      local slot = mix_col:AddChildToVerticalBox(child)
+      if bottom then slot:SetPadding(pad(0, 0, 0, bottom)) end
+      return slot
+    end
+    mix_add(make_row({ mix_slot, mix_role }), space_xs)
+    mix_add(make_row({ mix_size, mix_reset }), space_xs)
+    mix_add(mix_summary, 0)
+
     gc_add(make_row({ group_select }), space_xs)
     gc_add(make_row({ group_policy, group_role }), space_xs)
-    gc_add(make_row({ group_size, group_reset }), 0)
+    gc_add(make_row({ group_size, group_reset }), space_xs)
+    gc_add(mix_col, 0)
+    mix_col:SetVisibility(1)
     group_col:SetVisibility(1)
 
     add_v(make_row({ toggle, policy }), space_xs)
@@ -502,6 +564,8 @@ function M.create(api)
       group_col = group_col, group_header = group_header,
       group_select = group_select, group_policy = group_policy, group_role = group_role,
       group_size = group_size, group_reset = group_reset,
+      mix_col = mix_col, mix_slot = mix_slot, mix_role = mix_role, mix_size = mix_size,
+      mix_reset = mix_reset, mix_summary = mix_summary,
       buttons = buttons, cache = {}, style = style,
     }
     insert_first(holder, root)
@@ -607,7 +671,8 @@ function M.create(api)
       local item = groups[ui.group_idx]
       local gid = item.id
       local g = api.get_group(gid, hub)
-      if g.mode ~= "auto" and (not g.has_role or not g.has_size) and api.ensure_group_defaults then
+      if g.mode ~= "auto" and (not g.has_role or not g.has_size or (g.mode == "mixed" and not g.has_layout))
+        and api.ensure_group_defaults then
         pcall(api.ensure_group_defaults, gid, hub)
         g = api.get_group(gid, hub)
       end
@@ -628,8 +693,36 @@ function M.create(api)
       local size_txt = g.default_size .. ((not auto and not g.has_size) and (" " .. inherited) or "")
       refresh_button(W, W.group_role, string.format(L("role"), role_txt), not auto, style)
       refresh_button(W, W.group_size, string.format(L("size"), size_txt), not auto, style)
-      local has_go = g.has_mode or g.has_role or g.has_size
+      local has_go = g.has_mode or g.has_role or g.has_size or g.has_layout
       refresh_button(W, W.group_reset, L("group_reset"), has_go, style)
+
+      local mixed = g.mode == "mixed"
+      if valid(W.mix_col) then pcall(function() W.mix_col:SetVisibility(mixed and 0 or 1) end) end
+      if mixed then
+        if ui.mix_idx < 1 or ui.mix_idx > 8 then ui.mix_idx = 1 end
+        local slot = type(g.layout) == "table" and g.layout[ui.mix_idx] or nil
+        if not slot then slot = { role = g.default_role, size = g.default_size } end
+        refresh_button(W, W.mix_slot, string.format(L("mix_slot"), ui.mix_idx, 8, slot.size, slot.role), true, style)
+        refresh_button(W, W.mix_role, string.format(L("mix_role"), slot.role), true, style)
+        refresh_button(W, W.mix_size, string.format(L("mix_size"), slot.size), true, style)
+        refresh_button(W, W.mix_reset, L("mix_reset"), g.has_layout, style)
+        local order, counts = {}, {}
+        for i = 1, 8 do
+          local e = g.layout[i] or { role = g.default_role, size = g.default_size }
+          local key = e.role .. ":" .. e.size
+          if not counts[key] then
+            counts[key] = { role = e.role, size = e.size, count = 0 }
+            order[#order + 1] = key
+          end
+          counts[key].count = counts[key].count + 1
+        end
+        local parts = {}
+        for _, key in ipairs(order) do
+          local c = counts[key]
+          parts[#parts + 1] = string.format("%dx %s %s", c.count, c.size, c.role)
+        end
+        set_text(W.mix_summary, W.cache, "mix_summary", string.format(L("mix_summary"), table.concat(parts, ", ")))
+      end
     end
   end
 
@@ -656,6 +749,7 @@ function M.create(api)
     ui.station = nil
     ui.groups = nil
     ui.group_idx = 1
+    ui.mix_idx = 1
   end
 
   function ui.tick()
