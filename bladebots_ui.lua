@@ -20,6 +20,29 @@ local STR = {
   en = {
     title = "BLADE BOTS",
     enabled_on = "BladeBots: ON",
+    policy_label = "Policy",
+    role_label = "Default role",
+    size_label = "Default size",
+    policy_auto_val = "Majority + default",
+    policy_default_val = "Default only",
+    chip_hub = "Hub %s",
+    chip_spares = "Spares: %d hub + %d shelves",
+    chip_empty = "Empty bays: %d",
+    chip_task = "Blade swaps task: %s",
+    group_label = "Group",
+    group_selector_value = "%s (%d racks)",
+    group_policy_label = "Policy",
+    group_mode_auto_val = "Auto (hub)",
+    group_mode_fixed_val = "Fixed role/size",
+    group_mode_roles_val = "Varied roles",
+    group_mode_sizes_val = "Varied sizes",
+    group_mode_both_val = "Varied role + size",
+    group_mode_mixed_val = "Mixed layout",
+    group_role_label = "Role",
+    group_size_label = "Size",
+    mix_role_label = "Role",
+    mix_size_label = "Size",
+    mix_cell = "%d  %s %s",
     enabled_off = "BladeBots: OFF",
     policy_auto = "Policy: Majority + default",
     policy_default = "Policy: Default only",
@@ -51,6 +74,29 @@ local STR = {
   es = {
     title = "BLADE BOTS",
     enabled_on = "BladeBots: ACTIVADO",
+    policy_label = "Política",
+    role_label = "Rol por defecto",
+    size_label = "Tamaño por defecto",
+    policy_auto_val = "Mayoría + default",
+    policy_default_val = "Solo default",
+    chip_hub = "Hub %s",
+    chip_spares = "Repuestos: %d hub + %d estanterías",
+    chip_empty = "Bahías vacías: %d",
+    chip_task = "Tarea Blade swaps: %s",
+    group_label = "Grupo",
+    group_selector_value = "%s (%d racks)",
+    group_policy_label = "Política",
+    group_mode_auto_val = "Auto (hub)",
+    group_mode_fixed_val = "Rol/tamaño fijo",
+    group_mode_roles_val = "Roles variados",
+    group_mode_sizes_val = "Tamaños variados",
+    group_mode_both_val = "Rol + tamaño variados",
+    group_mode_mixed_val = "Mezcla personalizada",
+    group_role_label = "Rol",
+    group_size_label = "Tamaño",
+    mix_role_label = "Rol",
+    mix_size_label = "Tamaño",
+    mix_cell = "%d  %s %s",
     enabled_off = "BladeBots: DESACTIVADO",
     policy_auto = "Política: Mayoría + default",
     policy_default = "Política: Solo default",
@@ -86,6 +132,10 @@ local GROUP_MODES = { "auto", "fixed", "roles", "sizes", "both", "mixed" }
 local GROUP_MODE_KEY = {
   auto = "group_mode_auto", fixed = "group_mode_fixed", roles = "group_mode_roles",
   sizes = "group_mode_sizes", both = "group_mode_both", mixed = "group_mode_mixed",
+}
+local GROUP_MODE_VALUE_KEY = {
+  auto = "group_mode_auto_val", fixed = "group_mode_fixed_val", roles = "group_mode_roles_val",
+  sizes = "group_mode_sizes_val", both = "group_mode_both_val", mixed = "group_mode_mixed_val",
 }
 local GROUP_LETTERS = "ABCDEF"
 local function group_letter(group_id)
@@ -302,15 +352,57 @@ function M.create(api)
     return ok and slot or nil
   end
 
-  local function button_style(style)
-    local bs = style.buttons and style.buttons[1]
+  local FALLBACK_COLORS = {
+    Text = { R = 0.888, G = 0.922, B = 1, A = 1 },
+    TextSubtle = { R = 0.402, G = 0.491, B = 0.645, A = 1 },
+    TextMuted = { R = 0.238, G = 0.296, B = 0.413, A = 1 },
+    TextOnBright = { R = 0.0012, G = 0.0044, B = 0.013, A = 1 },
+    Accent = { R = 0.003, G = 0.231, B = 1, A = 1 },
+    AccentBright = { R = 0.051, G = 0.515, B = 1, A = 1 },
+    Success = { R = 0.034, G = 0.651, B = 0.188, A = 1 },
+    Warning = { R = 1, G = 0.552, B = 0.047, A = 1 },
+    Danger = { R = 1, G = 0.156, B = 0.156, A = 1 },
+    InputFill = { R = 0.0024, G = 0.007, B = 0.0212, A = 0.94 },
+    InputOutline = { R = 0.0273, G = 0.107, B = 0.3231, A = 0.86 },
+  }
+  local function scol(style, key)
+    return (type(style) == "table" and style[key]) or FALLBACK_COLORS[key] or FALLBACK_COLORS.Text
+  end
+
+  local function button_style(style, kind)
+    kind = kind or 1
+    local bs = style.buttons and style.buttons[kind]
     if bs then return bs end
+    if kind == 0 then
+      return {
+        fill = scol(style, "Accent"), hover = scol(style, "AccentBright"),
+        outline = scol(style, "AccentBright"), text = scol(style, "Text"),
+      }
+    elseif kind == 5 then
+      return {
+        fill = scol(style, "Danger"), hover = scol(style, "Danger"),
+        outline = scol(style, "Danger"), text = scol(style, "Text"),
+      }
+    end
     return {
-      fill = style.InputFill or { R = 0.0024, G = 0.007, B = 0.0212, A = 0.94 },
-      hover = style.AccentBright or { R = 0.051, G = 0.515, B = 1, A = 1 },
-      outline = style.InputOutline or { R = 0.0273, G = 0.107, B = 0.3231, A = 0.86 },
-      text = style.Text or { R = 0.888, G = 0.922, B = 1, A = 1 },
+      fill = scol(style, "InputFill"), hover = { R = 0.006, G = 0.03, B = 0.09, A = 0.94 },
+      outline = scol(style, "InputOutline"), text = scol(style, "Text"),
     }
+  end
+
+  local function panel_style(style, kind)
+    kind = kind or 1
+    local p = style.panels and style.panels[kind]
+    if p and p.fill then
+      return { fill = p.fill, outline = p.outline or scol(style, "InputOutline"), width = p.width or 1 }
+    end
+    if kind == 1 then
+      return {
+        fill = { R = 0.0018, G = 0.0056, B = 0.0137, A = 0.96 },
+        outline = scol(style, "InputOutline"), width = 1,
+      }
+    end
+    return { fill = scol(style, "InputFill"), outline = scol(style, "InputOutline"), width = 1 }
   end
 
   local function log_action(hub, text)
@@ -330,105 +422,270 @@ function M.create(api)
       b.cache.fill = fill
       pcall(function() b.box:SetBrushColor(fill) end)
     end
-    local tc = enabled and (b.style.text or style.Text) or (style.TextMuted or style.TextSubtle or style.Text)
+    local tc = enabled and (b.style.text or scol(style, "Text")) or scol(style, "TextMuted")
+    set_color(b.text, b.cache, "tc", tc)
+  end
+
+  local function refresh_row(b, label, value, enabled, style)
+    b.enabled = enabled
+    set_text(b.label_text, b.cache, "label", label)
+    set_text(b.text, b.cache, "value", value)
+    local hovered = false
+    if enabled and valid(b.box) then
+      local ok, h = pcall(function() return b.box:IsHovered() end)
+      hovered = ok and h == true
+    end
+    local fill = (hovered and b.style.hover) or b.base_fill
+    if b.cache.fill ~= fill then
+      b.cache.fill = fill
+      pcall(function() b.box:SetBrushColor(fill) end)
+    end
+    local vc = enabled and scol(style, "AccentBright") or scol(style, "TextMuted")
+    set_color(b.text, b.cache, "vc", vc)
+    local lc = enabled and scol(style, "TextSubtle") or scol(style, "TextMuted")
+    set_color(b.label_text, b.cache, "lc", lc)
+  end
+
+  local function refresh_toggle(b, on, label, enabled, style)
+    b.enabled = enabled
+    set_text(b.label, b.cache, "label", label)
+    local hovered = false
+    if enabled and valid(b.box) then
+      local ok, h = pcall(function() return b.box:IsHovered() end)
+      hovered = ok and h == true
+    end
+    local fill
+    if on then
+      fill = hovered and scol(style, "AccentBright") or scol(style, "Accent")
+    else
+      fill = hovered and button_style(style, 1).hover or scol(style, "InputFill")
+    end
+    if b.cache.fill ~= fill then
+      b.cache.fill = fill
+      pcall(function() b.box:SetBrushColor(fill) end)
+    end
+    pcall(function() b.box:SetHorizontalAlignment(on and 3 or 1) end)
+    local lc = scol(style, "TextMuted")
+    if enabled then lc = on and scol(style, "AccentBright") or scol(style, "TextSubtle") end
+    set_color(b.label, b.cache, "lc", lc)
+  end
+
+  local function refresh_bay(b, label, selected, enabled, style)
+    b.enabled = enabled
+    set_text(b.text, b.cache, "label", label)
+    local hovered = false
+    if enabled and valid(b.box) then
+      local ok, h = pcall(function() return b.box:IsHovered() end)
+      hovered = ok and h == true
+    end
+    local fill
+    if selected then
+      fill = hovered and scol(style, "AccentBright") or scol(style, "Accent")
+    elseif hovered then
+      fill = button_style(style, 1).hover
+    else
+      fill = scol(style, "InputFill")
+    end
+    if b.cache.fill ~= fill then
+      b.cache.fill = fill
+      pcall(function() b.box:SetBrushColor(fill) end)
+    end
+    local tc = selected and scol(style, "TextOnBright") or (enabled and scol(style, "Text") or scol(style, "TextMuted"))
     set_color(b.text, b.cache, "tc", tc)
   end
 
   local function build(hub, tree, holder)
     local style = DCT.ui.style()
-    local panel = style.panels and (style.panels[1] or style.panels[2]) or nil
-    local fill = panel and panel.fill or { R = 0.0018, G = 0.0056, B = 0.0137, A = 0.96 }
-    local outline = panel and panel.outline or style.InputOutline or { R = 0.0273, G = 0.107, B = 0.3231, A = 0.86 }
+    local root_panel = panel_style(style, 1)
+    local inset_panel = panel_style(style, 2)
     local radius = style.SmallCornerRadius or 8
+    local chip_radius = style.ChipRadius or 6
     local space_xs = style.SpaceXS or 6
     local space_s = style.SpaceS or 8
     local space_m = style.SpaceM or 12
     local caption = style.CaptionSize or 13
-    local bs = button_style(style)
+    local bs_secondary = button_style(style, 1)
     local text = STR.en
     local function L(key)
       local t = lang()
       return t[key] or STR.en[key] or key
     end
 
-    local root = make_box(tree, fill, outline, radius, 1, pad(space_m, space_s), "BladeBotsSection_")
+    local root = make_box(tree, root_panel.fill, root_panel.outline, radius, root_panel.width, pad(space_m, space_s), "BladeBotsSection_")
     root:SetVisibility(0)
     local col = new_widget("VerticalBox", tree)
 
-    local title = DCT.ui.text(tree, L("title"), caption, style.Accent or style.Text, "SemiBold")
     local function add_v(child, bottom)
       local slot = col:AddChildToVerticalBox(child)
       if bottom then slot:SetPadding(pad(0, 0, 0, bottom)) end
       return slot
     end
-    add_v(title, space_xs)
-
-    local status = DCT.ui.text(tree, "", caption, style.TextSubtle or style.Text, "Regular")
-    add_v(status, 2)
-
-    local warn = DCT.ui.text(tree, "", caption, style.Warning or style.Text, "Regular")
-    warn:SetVisibility(1)
-    add_v(warn, space_xs)
 
     local buttons = {}
-    local function make_btn(label, on_click)
-      local box = make_box(tree, bs.fill, bs.outline, radius, 1, pad(space_s, 4), "BladeBots_")
-      box:SetVisibility(0)
-      local label_text = DCT.ui.text(tree, label, caption, bs.text or style.Text, "SemiBold")
-      box:SetContent(label_text)
-      local b = {
-        box = box, text = label_text, style = bs, cache = {}, enabled = true, on_click = on_click,
-      }
-      buttons[#buttons + 1] = b
-      return b
+    local function make_sized(child, width, height)
+      local box = new_widget("SizeBox", tree)
+      pcall(function()
+        if width then box:SetWidthOverride(width) end
+        if height then box:SetHeightOverride(height) end
+      end)
+      box:SetContent(child)
+      return box
     end
 
     local function make_row(list)
       local row = new_widget("HorizontalBox", tree)
-      for i, b in ipairs(list) do
-        local slot = row:AddChildToHorizontalBox(b.box)
-        slot:SetSize({ SizeRule = 1, Value = 1.0 })
+      for i, item in ipairs(list) do
+        local widget, weight = item, 1
+        if type(item) == "table" then
+          if item.box then widget, weight = item.box, item.weight or 1
+          elseif item.widget then widget, weight = item.widget, item.weight or 1 end
+        end
+        local slot = row:AddChildToHorizontalBox(widget)
+        slot:SetSize({ SizeRule = 1, Value = weight })
         slot:SetVerticalAlignment(2)
         if i > 1 then slot:SetPadding(pad(space_s, 0, 0, 0)) end
       end
       return row
     end
 
-    local function button_for(hub_now)
-      local hc = api.get_hub(hub_now)
-      return hc
+    local function make_toggle(on_click)
+      local track = make_box(tree, scol(style, "InputFill"), scol(style, "InputOutline"), 15, 1, pad(4, 0), "BladeBots_Track_")
+      pcall(function() track:SetVerticalAlignment(2) end)
+      local thumb = make_box(tree, scol(style, "Text"), scol(style, "Text"), 11, 0, pad(0), "BladeBots_Thumb_")
+      track:SetContent(make_sized(thumb, 22, 22))
+      track:SetVisibility(0)
+      local holder = make_sized(track, 52, 30)
+      pcall(function() holder:SetVerticalAlignment(2) end)
+      local label = DCT.ui.text(tree, L("enabled_off"), caption, scol(style, "TextSubtle"), "SemiBold")
+      local b = {
+        box = track, holder = holder, label = label, text = label,
+        style = bs_secondary, cache = {}, enabled = true, on_click = on_click, kind = "toggle",
+      }
+      buttons[#buttons + 1] = b
+      return b
     end
 
-    local toggle = make_btn(L("enabled_on"), function(h)
-      local hc = button_for(h)
+    local function make_row_button(label, value, on_click)
+      local fill, outline = scol(style, "InputFill"), scol(style, "InputOutline")
+      local box = make_box(tree, fill, outline, radius, 1, pad(space_s, 3), "BladeBots_Row_")
+      box:SetVisibility(0)
+      local line = new_widget("HorizontalBox", tree)
+      local label_text = DCT.ui.text(tree, label, caption, scol(style, "TextSubtle"), "Regular")
+      local value_text = DCT.ui.text(tree, value, caption, scol(style, "AccentBright"), "SemiBold")
+      local lslot = line:AddChildToHorizontalBox(label_text)
+      lslot:SetSize({ SizeRule = 1, Value = 1 })
+      lslot:SetVerticalAlignment(2)
+      local vslot = line:AddChildToHorizontalBox(value_text)
+      vslot:SetVerticalAlignment(2)
+      vslot:SetPadding(pad(space_s, 0, 0, 0))
+      box:SetContent(line)
+      local b = {
+        box = box, label_text = label_text, text = value_text,
+        style = bs_secondary, base_fill = fill, cache = {}, enabled = true,
+        on_click = on_click, kind = "row",
+      }
+      buttons[#buttons + 1] = b
+      return b
+    end
+
+    local function make_action(label, on_click, kind)
+      local st = button_style(style, kind or 1)
+      local fill = st.fill or scol(style, "InputFill")
+      local hover = st.hover or scol(style, "AccentBright")
+      local outline = st.outline or scol(style, "InputOutline")
+      local box = make_box(tree, fill, outline, radius, 1, pad(space_s, 4), "BladeBots_Btn_")
+      box:SetVisibility(0)
+      local label_text = DCT.ui.text(tree, label, caption, st.text or scol(style, "Text"), "SemiBold")
+      box:SetContent(label_text)
+      local b = {
+        box = box, text = label_text,
+        style = { fill = fill, hover = hover, outline = outline, text = st.text or scol(style, "Text") },
+        cache = {}, enabled = true, on_click = on_click, kind = "action",
+      }
+      buttons[#buttons + 1] = b
+      return b
+    end
+
+    local function make_bay_cell(label, on_click)
+      local box = make_box(tree, scol(style, "InputFill"), scol(style, "InputOutline"), chip_radius, 1, pad(4, 2), "BladeBots_Bay_")
+      box:SetVisibility(0)
+      pcall(function() box:SetHorizontalAlignment(2) end)
+      local label_text = DCT.ui.text(tree, label, caption, scol(style, "Text"), "SemiBold")
+      box:SetContent(label_text)
+      local b = {
+        box = box, text = label_text, style = bs_secondary, cache = {},
+        enabled = true, on_click = on_click, kind = "bay",
+      }
+      buttons[#buttons + 1] = b
+      return b
+    end
+
+    local toggle = make_toggle(function(h)
+      local hc = api.get_hub(h)
       api.set_hub(h, "enabled", not hc.enabled)
       log_action(h, hc.enabled and "disabled" or "enabled")
     end)
-    local policy = make_btn(L("policy_auto"), function(h)
-      local hc = button_for(h)
+    local title = DCT.ui.text(tree, L("title"), caption, scol(style, "Accent"), "SemiBold")
+    local head_row = new_widget("HorizontalBox", tree)
+    local title_slot = head_row:AddChildToHorizontalBox(title)
+    title_slot:SetSize({ SizeRule = 1, Value = 1 })
+    title_slot:SetVerticalAlignment(2)
+    local toggle_label_slot = head_row:AddChildToHorizontalBox(toggle.label)
+    toggle_label_slot:SetVerticalAlignment(2)
+    toggle_label_slot:SetPadding(pad(space_s, 0, 0, 0))
+    local toggle_slot = head_row:AddChildToHorizontalBox(toggle.holder)
+    toggle_slot:SetVerticalAlignment(2)
+    toggle_slot:SetPadding(pad(space_s, 0, 0, 0))
+    add_v(head_row, space_xs)
+
+    local function make_chip()
+      local box = make_box(tree, inset_panel.fill, inset_panel.outline, chip_radius, inset_panel.width, pad(space_s, 3), "BladeBots_Chip_")
+      local label_text = DCT.ui.text(tree, "", caption, scol(style, "Text"), "Regular")
+      box:SetContent(label_text)
+      return { box = box, text = label_text, cache = {} }
+    end
+    local chips = {
+      hub = make_chip(), spares = make_chip(), empty = make_chip(), task = make_chip(),
+    }
+    add_v(make_row({ chips.hub, chips.spares }), 4)
+    add_v(make_row({ chips.empty, chips.task }), space_xs)
+
+    local warn_box = make_box(tree, inset_panel.fill, scol(style, "Warning"), radius, inset_panel.width, pad(space_s, 4), "BladeBots_Warn_")
+    local warn = DCT.ui.text(tree, "", caption, scol(style, "Warning"), "SemiBold")
+    warn_box:SetContent(warn)
+    warn_box:SetVisibility(1)
+    add_v(warn_box, space_xs)
+
+    local policy = make_row_button(L("policy_label"), L("policy_auto_val"), function(h)
+      local hc = api.get_hub(h)
       api.set_hub(h, "policy", hc.policy == "default" and "auto" or "default")
       log_action(h, "policy -> " .. (hc.policy == "default" and "auto" or "default"))
     end)
-    local role = make_btn(string.format(L("role"), "compute"), function(h)
-      local hc = button_for(h)
+    local role = make_row_button(L("role_label"), "compute", function(h)
+      local hc = api.get_hub(h)
       local idx = 1
       for i, r in ipairs(ROLE_ORDER) do if r == hc.default_role then idx = i break end end
       local next_role = ROLE_ORDER[(idx % #ROLE_ORDER) + 1]
       api.set_hub(h, "default_role", next_role)
       log_action(h, "default role -> " .. next_role)
     end)
-    local size = make_btn(string.format(L("size"), "S"), function(h)
-      local hc = button_for(h)
+    local size = make_row_button(L("size_label"), "S", function(h)
+      local hc = api.get_hub(h)
       api.set_hub(h, "default_size", hc.default_size == "S" and "L" or "S")
       log_action(h, "default size -> " .. (hc.default_size == "S" and "L" or "S"))
     end)
-    local reset = make_btn(L("reset"), function(h)
+    local reset = make_action(L("reset"), function(h)
       api.reset_hub(h)
       log_action(h, "using global defaults")
-    end)
+    end, 6)
 
+    add_v(make_row({ { box = policy.box, weight = 3 }, { box = reset.box, weight = 2 } }), 4)
+    add_v(make_row({ role, size }), space_xs)
+
+    local group_card = make_box(tree, inset_panel.fill, inset_panel.outline, radius, inset_panel.width, pad(space_s, space_s), "BladeBots_GroupCard_")
     local group_col = new_widget("VerticalBox", tree)
-    local group_header = DCT.ui.text(tree, L("group_title"), caption, style.Accent or style.Text, "SemiBold")
+    group_card:SetContent(group_col)
+    local group_header = DCT.ui.text(tree, L("group_title"), caption, scol(style, "Accent"), "SemiBold")
 
     local function current_group(h)
       local gi = api.group_info(h) or {}
@@ -448,16 +705,23 @@ function M.create(api)
       if bottom then slot:SetPadding(pad(0, 0, 0, bottom)) end
       return slot
     end
-    gc_add(group_header, space_xs)
 
-    local group_select = make_btn(L("group_selector"), function(h)
+    local group_reset = make_action(L("group_reset"), function(h)
+      local gid = group_id_for(h)
+      if not gid then return end
+      api.reset_group(gid)
+      log_action(h, group_scope_label(gid) .. " reset")
+    end, 6)
+    gc_add(make_row({ { widget = group_header, weight = 3 }, { box = group_reset.box, weight = 2 } }), space_xs)
+
+    local group_select = make_row_button(L("group_label"), L("group_selector"), function(h)
       local gi = api.group_info(h) or {}
       if #gi > 1 then
         ui.group_idx = (ui.group_idx % #gi) + 1
         log_action(h, "selected " .. group_scope_label(group_id_for(h)))
       end
     end)
-    local group_policy = make_btn(L("group_mode_auto"), function(h)
+    local group_policy = make_row_button(L("group_policy_label"), L("group_mode_auto_val"), function(h)
       local gid = group_id_for(h)
       if not gid then return end
       local g = api.get_group(gid, h)
@@ -469,7 +733,7 @@ function M.create(api)
       api.set_group(gid, "mode", next_mode, h)
       log_action(h, group_scope_label(gid) .. " policy -> " .. next_mode)
     end)
-    local group_role = make_btn(string.format(L("role"), "compute"), function(h)
+    local group_role = make_row_button(L("group_role_label"), "compute", function(h)
       local gid = group_id_for(h)
       if not gid then return end
       local g = api.get_group(gid, h)
@@ -482,7 +746,7 @@ function M.create(api)
       api.set_group(gid, "default_role", next_role, h)
       log_action(h, group_scope_label(gid) .. " default role -> " .. next_role)
     end)
-    local group_size = make_btn(string.format(L("size"), "S"), function(h)
+    local group_size = make_row_button(L("group_size_label"), "S", function(h)
       local gid = group_id_for(h)
       if not gid then return end
       local g = api.get_group(gid, h)
@@ -490,12 +754,10 @@ function M.create(api)
       api.set_group(gid, "default_size", g.default_size == "S" and "L" or "S", h)
       log_action(h, group_scope_label(gid) .. " default size -> " .. (g.default_size == "S" and "L" or "S"))
     end)
-    local group_reset = make_btn(L("group_reset"), function(h)
-      local gid = group_id_for(h)
-      if not gid then return end
-      api.reset_group(gid)
-      log_action(h, group_scope_label(gid) .. " reset")
-    end)
+
+    gc_add(make_row({ group_select }), 4)
+    gc_add(make_row({ group_policy }), 4)
+    gc_add(make_row({ group_role, group_size }), space_xs)
 
     local mix_col = new_widget("VerticalBox", tree)
     local function selected_mix_slot(g)
@@ -503,10 +765,18 @@ function M.create(api)
       local e = type(g.layout) == "table" and g.layout[idx] or nil
       return idx, (e and e.role) or g.default_role, (e and e.size) or g.default_size
     end
-    local mix_slot = make_btn(L("mix_slot"), function(h)
-      ui.mix_idx = ((tonumber(ui.mix_idx) or 1) % 8) + 1
-    end)
-    local mix_role = make_btn(L("mix_role"), function(h)
+    local mix_cells = {}
+    for i = 1, 8 do
+      mix_cells[i] = make_bay_cell("", function(h) ui.mix_idx = i end)
+    end
+    local mix_summary = DCT.ui.text(tree, "", caption, scol(style, "TextSubtle"), "Regular")
+    local mix_reset = make_action(L("mix_reset"), function(h)
+      local gid = group_id_for(h)
+      if not gid then return end
+      api.reset_group_mix(gid, h)
+      log_action(h, group_scope_label(gid) .. " mix reset")
+    end, 6)
+    local mix_role = make_row_button(L("mix_role_label"), "compute", function(h)
       local gid = group_id_for(h)
       if not gid then return end
       local g = api.get_group(gid, h)
@@ -518,7 +788,7 @@ function M.create(api)
       api.set_group_mix_slot(gid, idx, "role", next_role, h)
       log_action(h, group_scope_label(gid) .. " mix slot " .. idx .. " role -> " .. next_role)
     end)
-    local mix_size = make_btn(L("mix_size"), function(h)
+    local mix_size = make_row_button(L("mix_size_label"), "S", function(h)
       local gid = group_id_for(h)
       if not gid then return end
       local g = api.get_group(gid, h)
@@ -528,44 +798,33 @@ function M.create(api)
       api.set_group_mix_slot(gid, idx, "size", next_size, h)
       log_action(h, group_scope_label(gid) .. " mix slot " .. idx .. " size -> " .. next_size)
     end)
-    local mix_reset = make_btn(L("mix_reset"), function(h)
-      local gid = group_id_for(h)
-      if not gid then return end
-      api.reset_group_mix(gid, h)
-      log_action(h, group_scope_label(gid) .. " mix reset")
-    end)
-    local mix_summary = DCT.ui.text(tree, "", caption, style.TextSubtle or style.Text, "Regular")
+
     local function mix_add(child, bottom)
       local slot = mix_col:AddChildToVerticalBox(child)
       if bottom then slot:SetPadding(pad(0, 0, 0, bottom)) end
       return slot
     end
-    mix_add(make_row({ mix_slot, mix_role }), space_xs)
-    mix_add(make_row({ mix_size, mix_reset }), space_xs)
-    mix_add(mix_summary, 0)
-
-    gc_add(make_row({ group_select }), space_xs)
-    gc_add(make_row({ group_policy, group_role }), space_xs)
-    gc_add(make_row({ group_size, group_reset }), space_xs)
-    gc_add(mix_col, 0)
+    mix_add(make_row({ { widget = mix_summary, weight = 3 }, { box = mix_reset.box, weight = 2 } }), 4)
+    mix_add(make_row({ mix_cells[1], mix_cells[2], mix_cells[3], mix_cells[4] }), 4)
+    mix_add(make_row({ mix_cells[5], mix_cells[6], mix_cells[7], mix_cells[8] }), space_xs)
+    mix_add(make_row({ mix_role, mix_size }), 0)
     mix_col:SetVisibility(1)
-    group_col:SetVisibility(1)
-
-    add_v(make_row({ toggle, policy }), space_xs)
-    add_v(make_row({ role, size }), space_xs)
-    add_v(make_row({ reset }), space_xs)
-    add_v(group_col, 0)
+    gc_add(mix_col, 0)
+    group_card:SetVisibility(1)
+    group_col:SetVisibility(0)
+    add_v(group_card, 0)
 
     root:SetContent(col)
 
     local W = {
-      root = root, title = title, status = status, warn = warn,
-      toggle = toggle, policy = policy, role = role, size = size, reset = reset,
-      group_col = group_col, group_header = group_header,
+      root = root, title = title, toggle = toggle,
+      policy = policy, role = role, size = size, reset = reset,
+      chips = chips, warn = warn, warn_box = warn_box,
+      group_card = group_card, group_col = group_col, group_header = group_header,
       group_select = group_select, group_policy = group_policy, group_role = group_role,
       group_size = group_size, group_reset = group_reset,
-      mix_col = mix_col, mix_slot = mix_slot, mix_role = mix_role, mix_size = mix_size,
-      mix_reset = mix_reset, mix_summary = mix_summary,
+      mix_col = mix_col, mix_cells = mix_cells, mix_summary = mix_summary,
+      mix_reset = mix_reset, mix_role = mix_role, mix_size = mix_size,
       buttons = buttons, cache = {}, style = style,
     }
     insert_first(holder, root)
@@ -636,10 +895,20 @@ function M.create(api)
     local st = ui.status
     local num = "?"
     pcall(function() num = tostring(hub.Number) end)
-    local status_text = string.format(
-      L("status"), num, tonumber(st.spares) or 0, tonumber(st.shelf_spares) or 0,
-      tonumber(st.empty_bays) or 0, st.task_on and L("on") or L("off"))
-    set_text(W.status, W.cache, "status", status_text)
+    local spares = tonumber(st.spares) or 0
+    local shelf_spares = tonumber(st.shelf_spares) or 0
+    local empty_bays = tonumber(st.empty_bays) or 0
+    if W.chips then
+      set_text(W.chips.hub.text, W.chips.hub.cache, "v", string.format(L("chip_hub"), num))
+      set_text(W.chips.spares.text, W.chips.spares.cache, "v", string.format(L("chip_spares"), spares, shelf_spares))
+      set_text(W.chips.empty.text, W.chips.empty.cache, "v", string.format(L("chip_empty"), empty_bays))
+      set_text(W.chips.task.text, W.chips.task.cache, "v", string.format(L("chip_task"), st.task_on and L("on") or L("off")))
+      set_color(W.chips.hub.text, W.chips.hub.cache, "c", scol(style, "AccentBright"))
+      set_color(W.chips.spares.text, W.chips.spares.cache, "c", scol(style, "Text"))
+      set_color(W.chips.empty.text, W.chips.empty.cache, "c", scol(style, "Text"))
+      set_color(W.chips.task.text, W.chips.task.cache, "c",
+        st.task_on and scol(style, "Text") or scol(style, "Warning"))
+    end
 
     local warn_text = ""
     if glob.enabled == false then
@@ -649,22 +918,23 @@ function M.create(api)
     end
     if W.cache.warn ~= warn_text then
       W.cache.warn = warn_text
-      if warn_text == "" then
-        pcall(function() W.warn:SetVisibility(1) end)
-      else
-        pcall(function() W.warn:SetText(FText(warn_text)); W.warn:SetVisibility(3) end)
+      set_text(W.warn, W.cache, "warn_text", warn_text)
+      if valid(W.warn_box) then
+        pcall(function() W.warn_box:SetVisibility(warn_text == "" and 1 or 0) end)
       end
     end
 
     local has_overrides = hc.has_role or hc.has_size or hc.has_policy or hc.has_enabled
-    refresh_button(W, W.toggle, hc.enabled and L("enabled_on") or L("enabled_off"), true, style)
-    refresh_button(W, W.policy, hc.policy == "default" and L("policy_default") or L("policy_auto"), true, style)
-    refresh_button(W, W.role, string.format(L("role"), hc.default_role), true, style)
-    refresh_button(W, W.size, string.format(L("size"), hc.default_size), true, style)
+    refresh_toggle(W.toggle, hc.enabled, hc.enabled and L("enabled_on") or L("enabled_off"), true, style)
+    refresh_row(W.policy, L("policy_label"),
+      hc.policy == "default" and L("policy_default_val") or L("policy_auto_val"), true, style)
+    refresh_row(W.role, L("role_label"), hc.default_role, true, style)
+    refresh_row(W.size, L("size_label"), hc.default_size, true, style)
     refresh_button(W, W.reset, L("reset"), has_overrides, style)
 
     local groups = ui.groups or {}
     if #groups == 0 or not valid(W.group_col) then
+      if valid(W.group_card) then pcall(function() W.group_card:SetVisibility(1) end) end
       if valid(W.group_col) then pcall(function() W.group_col:SetVisibility(1) end) end
     else
       if ui.group_idx < 1 or ui.group_idx > #groups then ui.group_idx = 1 end
@@ -676,23 +946,25 @@ function M.create(api)
         pcall(api.ensure_group_defaults, gid, hub)
         g = api.get_group(gid, hub)
       end
-      pcall(function() W.group_col:SetVisibility(0) end)
+      if valid(W.group_card) then pcall(function() W.group_card:SetVisibility(0) end) end
+      if valid(W.group_col) then pcall(function() W.group_col:SetVisibility(0) end) end
       set_text(W.group_header, W.cache, "group_header", L("group_title"))
       local gletter = group_letter(gid)
       local gsel
       if gletter then
-        gsel = string.format(L("group_selector"), gletter, tonumber(item.count) or 0)
+        gsel = string.format(L("group_selector_value"), gletter, tonumber(item.count) or 0)
       else
         gsel = string.format(L("group_selector_unassigned"), tonumber(item.count) or 0)
       end
-      refresh_button(W, W.group_select, gsel, #groups > 1, style)
-      refresh_button(W, W.group_policy, L(GROUP_MODE_KEY[g.mode] or "group_mode_auto"), true, style)
+      refresh_row(W.group_select, L("group_label"), gsel, #groups > 1, style)
+      refresh_row(W.group_policy, L("group_policy_label"),
+        L(GROUP_MODE_VALUE_KEY[g.mode] or "group_mode_auto_val"), true, style)
       local auto = g.mode == "auto"
       local inherited = L("inherited")
       local role_txt = g.default_role .. ((not auto and not g.has_role) and (" " .. inherited) or "")
       local size_txt = g.default_size .. ((not auto and not g.has_size) and (" " .. inherited) or "")
-      refresh_button(W, W.group_role, string.format(L("role"), role_txt), not auto, style)
-      refresh_button(W, W.group_size, string.format(L("size"), size_txt), not auto, style)
+      refresh_row(W.group_role, L("group_role_label"), role_txt, not auto, style)
+      refresh_row(W.group_size, L("group_size_label"), size_txt, not auto, style)
       local has_go = g.has_mode or g.has_role or g.has_size or g.has_layout
       refresh_button(W, W.group_reset, L("group_reset"), has_go, style)
 
@@ -702,13 +974,21 @@ function M.create(api)
         if ui.mix_idx < 1 or ui.mix_idx > 8 then ui.mix_idx = 1 end
         local slot = type(g.layout) == "table" and g.layout[ui.mix_idx] or nil
         if not slot then slot = { role = g.default_role, size = g.default_size } end
-        refresh_button(W, W.mix_slot, string.format(L("mix_slot"), ui.mix_idx, 8, slot.size, slot.role), true, style)
-        refresh_button(W, W.mix_role, string.format(L("mix_role"), slot.role), true, style)
-        refresh_button(W, W.mix_size, string.format(L("mix_size"), slot.size), true, style)
+        refresh_row(W.mix_role, L("mix_role_label"), slot.role, true, style)
+        refresh_row(W.mix_size, L("mix_size_label"), slot.size, true, style)
         refresh_button(W, W.mix_reset, L("mix_reset"), g.has_layout, style)
+        if W.mix_cells then
+          for i = 1, 8 do
+            local e = (type(g.layout) == "table" and g.layout[i]) or { role = g.default_role, size = g.default_size }
+            local cell = W.mix_cells[i]
+            if cell then
+              refresh_bay(cell, string.format(L("mix_cell"), i, e.size, e.role), i == ui.mix_idx, true, style)
+            end
+          end
+        end
         local order, counts = {}, {}
         for i = 1, 8 do
-          local e = g.layout[i] or { role = g.default_role, size = g.default_size }
+          local e = (type(g.layout) == "table" and g.layout[i]) or { role = g.default_role, size = g.default_size }
           local key = e.role .. ":" .. e.size
           if not counts[key] then
             counts[key] = { role = e.role, size = e.size, count = 0 }

@@ -104,7 +104,7 @@ Los valores inválidos se normalizan a los valores por defecto (`role` y `size`)
 
 ## Interfaz en el Bot Hub (por hub)
 
-Al abrir la ventana de un **Bot Hub** en la pestaña **Tasks** aparece una sección **BLADE BOTS** (solo en el host). Los ajustes son por hub y se guardan en los datos del save del ModKit (`DCTMods/_saves/BladeBots/<slot>.json`):
+Al abrir la ventana de un **Bot Hub** en la pestaña **Tasks** aparece una sección **BLADE BOTS** (solo en el host), con el estilo visual del juego: interruptor tipo toggle, chips de estado, filas de ajuste con etiqueta/valor, tarjeta interior para los grupos y selector visual de 8 bahías para las mezclas. Los ajustes son por hub y se guardan en los datos del save del ModKit (`DCTMods/_saves/BladeBots/<slot>.json`):
 
 - **BladeBots: ON / OFF** — activa o desactiva solo las instalaciones de bahías vacías de ese hub. Los hubs nuevos empiezan en **OFF** por defecto. No afecta a los reemplazos por fallo del juego.
 - **Policy** — `Majority + default` (mayoría blueprint/rol, con fallback a los defaults) o `Default only` (siempre usa rol y tamaño por defecto del hub; es estricto: si no hay un blade de ese rol y tamaño en el hub/estanterías, espera y no instala otro tipo).
@@ -114,6 +114,7 @@ Al abrir la ventana de un **Bot Hub** en la pestaña **Tasks** aparece una secci
 - **GROUP POLICIES (este hub)** — sección para configurar políticas por `RackGroup` de los mainframes del hub (el juego tiene los grupos `A–F` con valores internos `1–6`; el valor `0` o inválido es **Sin asignar**):
   - **Group** — selector que recorre los grupos de racks presentes en el hub, mostrando la letra del grupo y cuántos mainframes tiene en total (`Group A (10 racks)`, `Group E (6 racks)`), y mostrando **Sin asignar** al final (`Unassigned (8 racks)` / `Sin asignar (8 racks)`).
   - **Group policy** — `Auto (hub)`, `Fixed role/size`, `Varied roles`, `Varied sizes`, `Varied role + size` o `Mixed layout`.
+  - En `Mixed layout` se muestran 8 celdas de bahía seleccionables para editar cada posición.
   - **Default role / Default size** — rol y tamaño base del grupo (activos cuando la política del grupo no es `Auto`).
   - **Mix editor** (solo en `Mixed layout`) — selector de bahía `1/8` (botón `Slot/Bahía`), botones `Role/Rol` y `Size/Tamaño` para el tipo de esa posición, `Reset mix` para volver a 8 bahías del rol/tamaño base y una línea de resumen (`Mix: 6x L compute, 2x S storage`).
   - **Reset group** — borra los overrides del grupo, incluida la mezcla.
