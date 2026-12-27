@@ -1,7 +1,7 @@
 {
   "id": "BladeBots",
   "name": "Blade Bots",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "author": "zaidac",
   "description": "Service bots install spare blades from their own bot hub or storage shelves into empty mainframe bays (including missing bay slots on new mainframes), use shelf blades for pending repairs, and enforce per-hub and per-rack-group blade policies (fixed/varied/mixed group layouts wait for the exact blade type). Controls appear in the Bot Hub window.",
   "descriptions": {

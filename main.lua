@@ -18,7 +18,7 @@
 -- Only the host acts, only on mainframes listed in a hub's Targets, and only with blades already in that
 -- hub's Magazine. A pending real blade-failure job in the hub always goes first.
 
-local VERSION = "1.8.0"
+local VERSION = "1.8.1"
 
 local UI = require("bladebots_ui")
 
@@ -964,6 +964,93 @@ local function move_shelf_blade_to_hub(hub, cand)
   return true
 end
 
+-- Finds one free DCTItemStack slot in any storage shelf.
+local function find_free_shelf_slot()
+  for _, shelf in ipairs(shelf_actors()) do
+    local comps
+    local ok = pcall(function() comps = shelf.Compartments end)
+    if ok and comps then
+      for ci = 1, array_len(comps) do
+        local stacks
+        local oks = pcall(function() stacks = comps[ci].Stacks end)
+        if oks and stacks then
+          for si = 1, array_len(stacks) do
+            local okf, free = pcall(function()
+              local e = stacks[si]
+              local item = text_of(e.Item)
+              local inst = tonumber(e.Instance) or 0
+              local cnt = tonumber(e.Count) or 0
+              return item == nil or item == "None" or inst <= 0 or cnt <= 0
+            end)
+            if okf and free then return shelf, ci, si end
+          end
+        end
+      end
+    end
+  end
+  return nil
+end
+
+-- Stores a blade that was removed from a mainframe bay in a free shelf stack, keeping its Instance.
+local function store_blade_on_shelf(item, instance, state_val, count)
+  if item ~= "BladeS" and item ~= "BladeL" then return false, "not a blade item" end
+  if not instance or instance <= 0 then return false, "invalid blade instance" end
+  local shelf, ci, si = find_free_shelf_slot()
+  if not shelf then return false, "no free shelf stack" end
+  local path = "Compartments[" .. ci .. "].Stacks[" .. si .. "]"
+  local cnt = tonumber(count) or 1
+  if cnt <= 0 then cnt = 1 end
+  local st = tonumber(state_val) or 0
+  local ok = pcall(function()
+    DCT.set(shelf, path .. ".Item", item)
+    DCT.set(shelf, path .. ".Instance", instance)
+    DCT.set(shelf, path .. ".State", st)
+    DCT.set(shelf, path .. ".Count", cnt)
+  end)
+  if not ok then return false, "could not write shelf stack" end
+  local okv, written = pcall(function()
+    local comps = shelf.Compartments
+    local e = comps[ci].Stacks[si]
+    return text_of(e.Item) == item
+      and (tonumber(e.Instance) or 0) == instance
+      and (tonumber(e.Count) or 0) > 0
+  end)
+  if not okv or not written then
+    pcall(function()
+      DCT.set(shelf, path .. ".Item", "None")
+      DCT.set(shelf, path .. ".Instance", 0)
+      DCT.set(shelf, path .. ".State", 0)
+      DCT.set(shelf, path .. ".Count", 0)
+    end)
+    return false, "shelf stack did not keep the blade"
+  end
+  pcall(function() shelf:OnRep_Compartments() end)
+  return true, {
+    shelf = shelf, shelf_addr = addr_of(shelf),
+    comp_idx = ci, stack_idx = si,
+    item = item, instance = instance,
+  }
+end
+
+-- Removes a shelf copy written by store_blade_on_shelf when the swap could not be started.
+local function remove_stored_blade(entry)
+  if not entry then return end
+  local shelf = entry.shelf
+  if not DCT.valid(shelf) then return end
+  local path = "Compartments[" .. entry.comp_idx .. "].Stacks[" .. entry.stack_idx .. "]"
+  pcall(function()
+    local comps = shelf.Compartments
+    local e = comps[entry.comp_idx].Stacks[entry.stack_idx]
+    if text_of(e.Item) == entry.item and (tonumber(e.Instance) or 0) == entry.instance then
+      DCT.set(shelf, path .. ".Item", "None")
+      DCT.set(shelf, path .. ".Instance", 0)
+      DCT.set(shelf, path .. ".State", 0)
+      DCT.set(shelf, path .. ".Count", 0)
+      shelf:OnRep_Compartments()
+    end
+  end)
+end
+
 local function blade_matches_ref(cand, ref)
   if not cand or not ref then return false end
   if ref.size ~= nil and cand.size ~= ref.size then return false end
@@ -1446,6 +1533,22 @@ local function trigger_staged(haddr, expected_world, token)
     return
   end
 
+  -- If a healthy blade is being replaced, keep it on a supply shelf before removing it from the bay.
+  local stored = nil
+  local replacing = (rec.old_item == "BladeS" or rec.old_item == "BladeL")
+    and (tonumber(rec.old_instance) or 0) > 0
+  if replacing then
+    local ok_store, stored_or_err = store_blade_on_shelf(
+      rec.old_item, rec.old_instance, rec.old_state or 0, rec.old_count or 1)
+    if not ok_store then
+      DCT.warn("could not store replaced %s (#%d) from %s on a shelf: %s",
+        tostring(rec.old_item), tonumber(rec.old_instance) or 0, rack_name(mf), tostring(stored_or_err))
+      abort_staged(haddr, true)
+      return
+    end
+    stored = stored_or_err
+  end
+
   local ok, err = pcall(function()
     -- Clear the staged spare and request the game's own blade swap in the same step.
     set_bay(mf, rec.bay_idx, "None", 0, 0, 0)
@@ -1458,9 +1561,19 @@ local function trigger_staged(haddr, expected_world, token)
     DCT.set(mf, "BladeRepair.State.Layout", 0)
   end)
   if not ok then
+    if stored then remove_stored_blade(stored) end
+    pcall(function()
+      set_bay(mf, rec.bay_idx, rec.old_item or "None", rec.old_instance or 0,
+        rec.old_state or 0, rec.old_count or 0)
+    end)
     DCT.warn("could not start blade swap for %s: %s", rack_name(mf), tostring(err))
-    abort_staged(haddr, true)
+    abort_staged(haddr, false)
     return
+  end
+
+  if stored then
+    DCT.log("BladeBots: stored replaced %s (#%d) on a shelf from %s (bay %d)",
+      rec.old_item, rec.old_instance, rack_name(mf), rec.bay_idx)
   end
 
   rec.phase = "inflight"
