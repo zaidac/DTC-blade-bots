@@ -18,7 +18,7 @@
 -- Only the host acts, only on mainframes listed in a hub's Targets, and only with blades already in that
 -- hub's Magazine. A pending real blade-failure job in the hub always goes first.
 
-local VERSION = "1.7.0"
+local VERSION = "1.7.1"
 
 local UI = require("bladebots_ui")
 
@@ -350,8 +350,8 @@ local function group_override(group_id, create)
   return entry
 end
 
--- A mixed group layout has one (role, size) entry per mainframe bay (always 8). The order of the
--- entries is the order in which missing types are requested; the final composition is count-based.
+-- A mixed group layout has one (role, size) entry per mainframe bay (always 8). The entry at slot i
+-- is the exact blade type that physical bay i must hold.
 local function normalize_mix(raw_layout, fallback_role, fallback_size)
   fallback_role = tostring(fallback_role or DEFAULTS.default_role):lower()
   if not ROLES[fallback_role] then fallback_role = DEFAULTS.default_role end
@@ -724,76 +724,41 @@ local function group_target_for_rack(mf, hs)
 end
 
 -- Mixed group layout planning ----------------------------------------------------------------------
--- Desired counts come from the 8-slot layout; existing blades count by role+size regardless of their
--- physical bay. Empty bays are filled first. When there is no empty bay, an overrepresented blade
--- (more copies than the layout wants) is swapped for the missing type.
+-- The 8-slot layout is positional: layout[i] is the blade type that physical bay i must contain.
+-- Empty bays are filled with their slot type, and an occupied bay with another type is swapped for
+-- its slot type. Unknown occupied blades are left alone.
 
 local function plan_mixed_bays(layout, bays)
   layout = type(layout) == "table" and layout or {}
   bays = type(bays) == "table" and bays or {}
-  local desired, order = {}, {}
+  local tasks = {}
   for i = 1, BLADE_BAY_COUNT do
     local e = layout[i] or {}
     local role = tostring(e.role or DEFAULTS.default_role):lower()
     if not ROLES[role] then role = DEFAULTS.default_role end
     local size = tostring(e.size or DEFAULTS.default_size):upper()
     if not SIZES[size] then size = DEFAULTS.default_size end
-    local key = role .. ":" .. size
-    if not desired[key] then
-      desired[key] = { role = role, size = size, count = 0 }
-      order[#order + 1] = key
-    end
-    desired[key].count = desired[key].count + 1
-  end
-
-  local existing = {}
-  local empty_bay = nil
-  for i = 1, BLADE_BAY_COUNT do
+    local target_key = role .. ":" .. size
     local b = bays[i]
     if b == nil then
-      if not empty_bay then empty_bay = i end
-    elseif b.key then
-      existing[b.key] = (existing[b.key] or 0) + 1
-    end
-  end
-
-  local missing = {}
-  for _, key in ipairs(order) do
-    local want = desired[key]
-    local have = existing[key] or 0
-    if have < want.count then
-      missing[#missing + 1] = {
-        key = key, role = want.role, size = want.size, count = want.count - have,
+      tasks[#tasks + 1] = {
+        bay_idx = i, role = role, size = size, key = target_key, replace = false,
+      }
+    elseif b.key and b.key ~= target_key then
+      tasks[#tasks + 1] = {
+        bay_idx = i, role = role, size = size, key = target_key,
+        replace = true, old_key = b.key,
       }
     end
   end
-  if #missing == 0 then return nil end
-
-  local victim_bay = nil
-  for i = 1, BLADE_BAY_COUNT do
-    local b = bays[i]
-    if b and b.key then
-      local want = desired[b.key] and desired[b.key].count or 0
-      local have = existing[b.key] or 0
-      if have > want then
-        victim_bay = i
-        break
-      end
-    end
-  end
-
-  return {
-    missing = missing,
-    empty_bay = empty_bay,
-    victim_bay = victim_bay,
-    first_bay = empty_bay or victim_bay,
-  }
+  if #tasks == 0 then return nil end
+  return { tasks = tasks, first_bay = tasks[1] and tasks[1].bay_idx }
 end
 
-local function describe_missing(missing)
+local function describe_mix_tasks(tasks)
   local parts = {}
-  for _, m in ipairs(missing or {}) do
-    parts[#parts + 1] = string.format("%dx %s %s", m.count, m.size, m.role)
+  for _, t in ipairs(tasks or {}) do
+    parts[#parts + 1] = string.format("%d: %s %s", t.bay_idx, t.size, t.role)
   end
   return table.concat(parts, ", ")
 end
@@ -1728,11 +1693,12 @@ local function process_hub(hub, haddr, registry_map, waddr)
       local gcfg_cur = group_effective(gid_cur, hs)
       if gcfg_cur.mode == "mixed" then
         local mix_plan = plan_mixed_bays(gcfg_cur.layout, read_rack_bays(mf, registry_map))
-        if mix_plan and mix_plan.first_bay then
-          local bay_idx = mix_plan.first_bay
+        if mix_plan and mix_plan.tasks and #mix_plan.tasks > 0 then
+          local tasks = mix_plan.tasks
           local candidates = read_hub_blades(hub, registry_map)
           for _, c in ipairs(read_shelf_blades(registry_map)) do candidates[#candidates + 1] = c end
           if #candidates == 0 then
+            local bay_idx = tasks[1].bay_idx
             local key = maddr .. ":" .. bay_idx
             if not runtime.warned[key] then
               runtime.warned[key] = true
@@ -1744,45 +1710,46 @@ local function process_hub(hub, haddr, registry_map, waddr)
             return
           end
 
-          local chosen, chosen_missing, target, rank = nil, nil, nil, nil
+          local chosen, chosen_task, target, rank = nil, nil, nil, nil
           local choose_conf = { default_role = gcfg_cur.default_role, default_size = gcfg_cur.default_size }
-          for _, missing in ipairs(mix_plan.missing) do
+          for _, task in ipairs(tasks) do
             local mt = {
-              role = ROLES[missing.role], size = SIZES[missing.size],
+              role = ROLES[task.role], size = SIZES[task.size],
               blueprint = nil, source = "group_mixed", total = BLADE_BAY_COUNT,
             }
             local pool = strict_candidates(candidates, mt, true)
             if #pool > 0 then
               local cand, cand_rank = choose_blade(pool, mt, choose_conf)
               if cand then
-                chosen, chosen_missing, target, rank = cand, missing, mt, cand_rank
+                chosen, chosen_task, target, rank = cand, task, mt, cand_rank
                 break
               end
             end
           end
 
           if chosen then
-            local missing_txt = describe_missing(mix_plan.missing)
-            local profile_desc = string.format("%s/mixed -> %s %s (missing: %s)",
-              group_log_label(gid_cur), chosen_missing.size, chosen_missing.role, missing_txt)
+            local bay_idx = chosen_task.bay_idx
+            local pending_txt = describe_mix_tasks(tasks)
+            local profile_desc = string.format("%s/mixed -> %s %s (bay %d, pending: %s)",
+              group_log_label(gid_cur), chosen_task.size, chosen_task.role, bay_idx, pending_txt)
             debug_log("%s bay %d: profile=%s chosen=%s (#%d) rank=%d candidates=%d strict=true replace=%s",
               rack_name(mf), bay_idx, profile_desc,
               describe_blade(chosen.size_name, chosen.role_name, chosen.blueprint),
-              chosen.id, rank, #candidates, tostring(mix_plan.empty_bay == nil))
+              chosen.id, rank, #candidates, tostring(chosen_task.replace))
             stage_chosen_blade(hub, haddr, mf, maddr, bay_idx, chosen, target, rank, waddr)
             return -- at most one new job per hub per scan
           else
-            local missing_txt = describe_missing(mix_plan.missing)
-            local key = string.format("%s:mix:%s", maddr, missing_txt)
+            local pending_txt = describe_mix_tasks(tasks)
+            local key = string.format("%s:mix:%s", maddr, pending_txt)
             if not runtime.warned[key] then
               runtime.warned[key] = true
               local wait_text = string.format(
                 "BladeBots: waiting for %s for %s (%s mix)",
-                missing_txt, rack_name(mf), group_log_label(gid_cur))
+                pending_txt, rack_name(mf), group_log_label(gid_cur))
               DCT.log(wait_text)
               local t = T()
               local msg = string.format(t.no_mix_blade or "BladeBots: waiting for %s for %s (%s mix)",
-                missing_txt, rack_name(mf), group_log_label(gid_cur))
+                pending_txt, rack_name(mf), group_log_label(gid_cur))
               pcall(toast, msg, "warning")
             end
           end
@@ -2186,14 +2153,9 @@ DCT.test("BladeBots: mixed group layout planning", function(check)
   local function bay(role, size)
     return { role = ROLES[role], size = SIZES[size], role_name = role, size_name = size, key = role .. ":" .. size }
   end
-  local function bays_of(specs)
+  local function bays_n(n, role, size)
     local out = {}
-    for i, spec in ipairs(specs) do
-      local tag = type(spec) == "table" and spec[1] or spec
-      if tag == "empty" then out[i] = nil
-      elseif tag == "unknown" then out[i] = { unknown = true }
-      else out[i] = bay(spec[1], spec[2]) end
-    end
+    for i = 1, n do out[i] = bay(role, size) end
     return out
   end
 
@@ -2209,57 +2171,63 @@ DCT.test("BladeBots: mixed group layout planning", function(check)
   check.equal(g.layout[7].role, "storage", "layout storage slot kept")
   check.equal(g.has_layout, true, "saved layout flagged")
 
-  local full_same = bays_of({
-    { "compute", "L" }, { "compute", "L" }, { "compute", "L" }, { "compute", "L" },
-    { "compute", "L" }, { "compute", "L" }, { "storage", "S" }, { "storage", "S" },
-  })
-  check.equal(plan_mixed_bays(mix, full_same), nil, "exact composition needs no work")
+  local full_same = bays_n(8, "compute", "L")
+  full_same[7] = bay("storage", "S")
+  full_same[8] = bay("storage", "S")
+  check.equal(plan_mixed_bays(mix, full_same), nil, "exact positional layout needs no work")
 
-  local positional = bays_of({
-    { "storage", "S" }, { "compute", "L" }, { "storage", "S" }, { "compute", "L" },
-    { "compute", "L" }, { "compute", "L" }, { "compute", "L" }, { "compute", "L" },
-  })
-  check.equal(plan_mixed_bays(mix, positional), nil, "composition counts ignore physical bay order")
+  -- The reported case: a full compute L rack with slots 7 and 8 set to storage L.
+  local mix_ll = layout_of({ { "compute", "L", 6 }, { "storage", "L", 2 } })
+  local all_compute = bays_n(8, "compute", "L")
+  local p = plan_mixed_bays(mix_ll, all_compute)
+  check.equal(p and #p.tasks, 2, "only bays 7 and 8 need work")
+  check.equal(p and p.tasks[1].bay_idx, 7, "first task is physical bay 7")
+  check.equal(p and p.tasks[1].role, "storage", "bay 7 target role")
+  check.equal(p and p.tasks[1].size, "L", "bay 7 target size")
+  check.equal(p and p.tasks[1].replace, true, "bay 7 is a replacement")
+  check.equal(p and p.tasks[2].bay_idx, 8, "second task is physical bay 8")
+  check.equal(p and p.first_bay, 7, "first pending bay is 7")
 
-  local partial = bays_of({
-    { "compute", "L" }, { "compute", "L" }, { "compute", "L" }, { "compute", "L" },
-    "empty", "empty", "empty", "empty",
-  })
-  local p = plan_mixed_bays(mix, partial)
-  check.equal(p and p.empty_bay, 5, "first empty bay selected")
-  check.equal(p and p.victim_bay, nil, "no blade replaced while empty bays exist")
-  check.equal(p and #p.missing, 2, "two types missing")
-  check.equal(p and p.missing[1].role, "compute", "layout order keeps compute first")
-  check.equal(p and p.missing[1].count, 2, "missing compute count")
-  check.equal(p and p.missing[2].role, "storage", "storage second")
-  check.equal(p and p.missing[2].count, 2, "missing storage count")
+  -- Same counts but in the wrong physical bays: positions must be corrected.
+  local mispositioned = bays_n(8, "compute", "L")
+  mispositioned[1] = bay("storage", "L")
+  mispositioned[2] = bay("storage", "L")
+  local pm = plan_mixed_bays(mix_ll, mispositioned)
+  check.equal(pm and #pm.tasks, 4, "four mismatched physical bays")
+  check.equal(pm and pm.tasks[1].bay_idx, 1, "bay 1 needs compute")
+  check.equal(pm and pm.tasks[1].role, "compute", "bay 1 target role")
+  check.equal(pm and pm.tasks[2].bay_idx, 2, "bay 2 needs compute")
+  check.equal(pm and pm.tasks[3].bay_idx, 7, "bay 7 needs storage")
+  check.equal(pm and pm.tasks[3].role, "storage", "bay 7 target role")
+  check.equal(pm and pm.tasks[4].bay_idx, 8, "bay 8 needs storage")
 
-  local wrong = bays_of({
-    { "compute", "L" }, { "compute", "L" }, { "compute", "L" }, { "compute", "L" },
-    { "compute", "L" }, { "compute", "L" }, { "storage", "S" }, { "storage", "S" },
-  })
-  local pw = plan_mixed_bays(layout_of({ { "compute", "L", 6 }, { "storage", "L", 2 } }), wrong)
-  check.equal(pw and pw.victim_bay, 7, "first overrepresented blade becomes replacement victim")
-  check.equal(pw and pw.empty_bay, nil, "full rack has no empty bay")
-  check.equal(pw and pw.missing[1].role, "storage", "missing target role")
-  check.equal(pw and pw.missing[1].size, "L", "missing target size")
+  local partial = bays_n(4, "compute", "L")
+  local pp = plan_mixed_bays(mix, partial)
+  check.equal(pp and #pp.tasks, 4, "four empty slots remain")
+  check.equal(pp and pp.tasks[1].bay_idx, 5, "first empty bay is 5")
+  check.equal(pp and pp.tasks[1].role, "compute", "bay 5 uses compute")
+  check.equal(pp and pp.tasks[1].replace, false, "empty bay is filled, not replaced")
+  check.equal(pp and pp.tasks[3].bay_idx, 7, "bay 7 gets storage")
+  check.equal(pp and pp.tasks[3].size, "S", "bay 7 target size from layout")
 
-  local mixed_wrong = bays_of({
-    { "compute", "L" }, { "compute", "L" }, { "compute", "L" }, { "compute", "L" },
-    { "compute", "L" }, { "inference", "S" }, "empty", "empty",
-  })
-  local pm = plan_mixed_bays(mix, mixed_wrong)
-  check.equal(pm and pm.empty_bay, 7, "empty bay preferred before replacing")
-  check.equal(pm and pm.victim_bay, 6, "wrong blade flagged as future replacement")
-  check.equal(pm and pm.missing[1].count, 1, "only one compute missing")
-  check.equal(pm and pm.missing[2].count, 2, "two storage missing")
+  local wrong = bays_n(5, "compute", "L")
+  wrong[6] = bay("inference", "S")
+  wrong[7] = bay("storage", "S")
+  wrong[8] = bay("storage", "S")
+  local pw = plan_mixed_bays(mix, wrong)
+  check.equal(pw and #pw.tasks, 1, "only mismatched bay 6 remains")
+  check.equal(pw and pw.tasks[1].bay_idx, 6, "bay 6 is replaced")
+  check.equal(pw and pw.tasks[1].role, "compute", "bay 6 target role")
+  check.equal(pw and pw.tasks[1].size, "L", "bay 6 target size")
+  check.equal(pw and pw.tasks[1].replace, true, "occupied mismatch is a replacement")
 
-  local unknown = bays_of({
-    { "compute", "L" }, { "compute", "L" }, { "compute", "L" }, { "compute", "L" },
-    { "compute", "L" }, { "compute", "L" }, { "compute", "L" }, "unknown",
-  })
-  local pu = plan_mixed_bays(layout_of({ { "compute", "L", 8 } }), unknown)
-  check.equal(pu and pu.missing[1].count, 1, "unknown blade does not count as target")
-  check.equal(pu and pu.victim_bay, nil, "unknown blade is not replaced")
-  check.equal(pu and pu.first_bay, nil, "no safe bay for the missing blade")
+  local unknown = bays_n(7, "compute", "L")
+  unknown[8] = { unknown = true }
+  check.equal(plan_mixed_bays(layout_of({ { "compute", "L", 8 } }), unknown), nil,
+    "unknown occupied blade is left alone")
+  local unknown_empty = bays_n(6, "compute", "L")
+  unknown_empty[8] = { unknown = true }
+  local pu = plan_mixed_bays(layout_of({ { "compute", "L", 8 } }), unknown_empty)
+  check.equal(pu and #pu.tasks, 1, "only the empty bay before unknown is pending")
+  check.equal(pu and pu.tasks[1].bay_idx, 7, "empty bay 7 gets its type")
 end)
