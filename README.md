@@ -1,5 +1,7 @@
 # Blade Bots
 
+> **Migración oficial en curso:** el contenido de la raíz (`main.lua`, `bladebots_ui.lua`, `config.json`) es la versión legacy para el DCT ModKit comunitario (UE4SS). El paquete oficial 1.0.3 y las instrucciones de migración están en [`official/`](official/README.md). El mod viene desactivado por defecto.
+
 Mod de DataCenter Tycoon (DCT ModKit) que hace que los bots de servicio instalen **blades repuestos que ya están guardados en su propio bot hub o en las estanterías** dentro de las **bahías vacías de los mainframes** asignados a ese hub, y que usen blades de las estanterías cuando hace falta un repuesto para una **reparación pendiente**.
 
 No fabrica, encarga ni crea blades: usa el mismo trabajo de cambio de blade (`EDCTRepairJob::BladeSwap`) que el juego ya usa cuando un blade falla, y deja que el bot del hub haga el viaje y la instalación.
@@ -77,7 +79,7 @@ Archivo `config.json` (los mismos valores están descritos en `mod.json` para el
 
 ```json
 {
-  "enabled": true,
+  "enabled": false,
   "default_role": "compute",
   "default_size": "S",
   "interval": 5,
@@ -88,7 +90,7 @@ Archivo `config.json` (los mismos valores están descritos en `mod.json` para el
 
 | Clave | Valores | Por defecto | Descripción |
 |---|---|---|---|
-| `enabled` | `true` / `false` | `true` | Activa o desactiva el mod. |
+| `enabled` | `true` / `false` | `false` | Activa o desactiva el mod. Viene desactivado por defecto. |
 | `default_role` | `compute`, `inference`, `mining`, `storage` | `compute` | Rol preferido para mainframes sin ningún blade. |
 | `default_size` | `S`, `L` | `S` | Tamaño preferido para mainframes sin ningún blade. |
 | `interval` | segundos, 1–300 | `5` | Cada cuántos segundos se buscan bahías vacías. |
