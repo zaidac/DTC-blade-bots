@@ -82,7 +82,7 @@ Archivo `config.json` (los mismos valores están descritos en `mod.json` para el
 
 ```json
 {
-  "enabled": false,
+  "enabled": true,
   "default_role": "compute",
   "default_size": "S",
   "interval": 5,
@@ -93,20 +93,20 @@ Archivo `config.json` (los mismos valores están descritos en `mod.json` para el
 
 | Clave | Valores | Por defecto | Descripción |
 |---|---|---|---|
-| `enabled` | `true` / `false` | `false` | Activa o desactiva el mod. Viene desactivado por defecto. |
+| `enabled` | `true` / `false` | `true` | Activa o desactiva el mod globalmente. Viene activado por defecto. |
 | `default_role` | `compute`, `inference`, `mining`, `storage` | `compute` | Rol preferido para mainframes sin ningún blade. |
 | `default_size` | `S`, `L` | `S` | Tamaño preferido para mainframes sin ningún blade. |
 | `interval` | segundos, 1–300 | `5` | Cada cuántos segundos se buscan bahías vacías. |
 | `notify` | `true` / `false` | `true` | Muestra notificaciones del juego al instalar o si no hay repuesto. |
 | `debug` | `true` / `false` | `false` | Escribe detalles de selección en `UE4SS.log`. |
 
-Los valores inválidos se normalizan a los valores por defecto (`role` y `size`) y `interval` se limita a 1–300. El mod viene **desactivado por defecto**: actívalo en los ajustes del launcher o cambia `enabled` a `true`. `Ctrl+F7` / `data_reloaded` recarga `config.json` en caliente.
+Los valores inválidos se normalizan a los valores por defecto (`role` y `size`) y `interval` se limita a 1–300. El mod viene **activado por defecto**; aun así, cada Bot Hub empieza con su interruptor **BladeBots: OFF** hasta que lo actives manualmente en su pestaña Tasks. `Ctrl+F7` / `data_reloaded` recarga `config.json` en caliente.
 
 ## Interfaz en el Bot Hub (por hub)
 
 Al abrir la ventana de un **Bot Hub** en la pestaña **Tasks** aparece una sección **BLADE BOTS** (solo en el host). Los ajustes son por hub y se guardan en los datos del save del ModKit (`DCTMods/_saves/BladeBots/<slot>.json`):
 
-- **BladeBots: ON / OFF** — activa o desactiva solo las instalaciones de bahías vacías de ese hub. No afecta a los reemplazos por fallo del juego.
+- **BladeBots: ON / OFF** — activa o desactiva solo las instalaciones de bahías vacías de ese hub. Los hubs nuevos empiezan en **OFF** por defecto. No afecta a los reemplazos por fallo del juego.
 - **Policy** — `Majority + default` (mayoría blueprint/rol, con fallback a los defaults) o `Default only` (siempre usa rol y tamaño por defecto del hub; es estricto: si no hay un blade de ese rol y tamaño en el hub/estanterías, espera y no instala otro tipo).
 - **Default role** — `compute` → `inference` → `mining` → `storage`.
 - **Default size** — `S` / `L`.

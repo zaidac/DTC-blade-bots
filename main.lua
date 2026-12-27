@@ -18,14 +18,14 @@
 -- Only the host acts, only on mainframes listed in a hub's Targets, and only with blades already in that
 -- hub's Magazine. A pending real blade-failure job in the hub always goes first.
 
-local VERSION = "1.6.0"
+local VERSION = "1.6.1"
 
 local UI = require("bladebots_ui")
 
 local BLADE_TASK_BIT = 64 -- EDCTBotJobCategory/WorkTask bit for "Blade swaps" (task row 7 in the Bot Hub)
 
 local DEFAULTS = {
-  enabled = false,
+  enabled = true,
   default_role = "compute",
   default_size = "S",
   interval = 5,
@@ -229,7 +229,7 @@ local function effective_hub(raw, conf)
   if not SIZES[size] then size = tostring(conf.default_size):upper() end
   if not SIZES[size] then size = DEFAULTS.default_size end
   return {
-    enabled = raw.enabled ~= false,
+    enabled = raw.enabled == true,
     policy = raw.policy == "default" and "default" or "auto",
     default_role = role,
     default_size = size,
@@ -1969,7 +1969,7 @@ DCT.log("Blade Bots %s loaded: %s, default %s %s, interval %ss",
 
 DCT.test("BladeBots: config normalization", function(check)
   local c = normalize({ default_role = "MINING", default_size = "l", interval = 999 })
-  check.equal(c.enabled, false, "mod is off by default")
+  check.equal(c.enabled, true, "mod is on by default")
   check.equal(c.default_role, "mining", "role is case-insensitive")
   check.equal(c.default_size, "L", "size is case-insensitive")
   check.equal(c.interval, 300, "interval is clamped")
@@ -2060,7 +2060,8 @@ end)
 DCT.test("BladeBots: per-hub settings and blade task bit", function(check)
   local conf = normalize(DEFAULTS)
   local d = effective_hub({}, conf)
-  check.equal(d.enabled, true, "default hub enabled")
+  check.equal(d.enabled, false, "default hub switch is off")
+  check.equal(effective_hub({ enabled = true }, conf).enabled, true, "hub override can enable")
   check.equal(d.policy, "auto", "default policy auto")
   check.equal(d.default_role, "compute", "default role inherits global")
   check.equal(d.default_size, "S", "default size inherits global")

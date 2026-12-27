@@ -1,7 +1,7 @@
 {
   "id": "BladeBots",
   "name": "Blade Bots",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "author": "zaidac",
   "description": "Service bots install spare blades from their own bot hub or storage shelves into empty mainframe bays (including missing bay slots on new mainframes), use shelf blades for pending repairs, and enforce per-hub and per-rack-group blade policies (fixed/varied/mixed group layouts wait for the exact blade type). Controls appear in the Bot Hub window.",
   "descriptions": {
@@ -14,14 +14,14 @@
     {
       "key": "enabled",
       "type": "bool",
-      "default": false,
+      "default": true,
       "label": {
         "en": "Fill empty mainframe bays",
         "es": "Rellenar bahías vacías de mainframe"
       },
       "help": {
-        "en": "On: service bots install spare blades from their hub into empty mainframe bays. Off: the mod does nothing.",
-        "es": "Activado: los bots de servicio instalan blades repuestos de su hub en bahías vacías de mainframe. Desactivado: el mod no hace nada."
+        "en": "On by default. On: the mod can act on Bot Hubs whose own BladeBots switch is ON. Off: the mod does nothing. Each Bot Hub starts with its BladeBots switch OFF until you enable it in the Tasks tab.",
+        "es": "Activado por defecto. Activado: el mod puede actuar en los Bot Hub que tengan su interruptor BladeBots en ON. Desactivado: el mod no hace nada. Cada Bot Hub empieza con su interruptor BladeBots en OFF hasta que lo actives en la pestaña Tasks."
       }
     },
     {
